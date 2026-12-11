@@ -3,7 +3,7 @@ import { worldRand } from './rng.js';
 import { UNITS, SHIP_TYPES, MAX_ROUNDS, stationStats, defenseStats } from './rules.js';
 import {
   getFaction, defenseLevel, groundDefense, maxStHp, maxDefHp, pushEvent, lanePath,
-  fleetSpeed, countShips, ownedSystems, hopDistances,
+  fleetSpeed, countShips, ownedSystems, hopDistances, isShielded,
 } from './world.js';
 
 function shipGroups(ships) {
@@ -201,6 +201,12 @@ export function resolveArrival(world, fleet) {
       launchFleet(world, owner, sys.id, home.id, fleet.ships, fleet.troops, 'return');
       return;
     }
+  }
+
+  if (isShielded(world, sys.owner)) {
+    pushEvent(world, { type: 'shielded', sys: sys.id, owner, def: sys.owner });
+    sendHome(world, fleet, sys.id);
+    return;
   }
 
   const defender = sys.owner;

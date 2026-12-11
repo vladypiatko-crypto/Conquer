@@ -2,13 +2,13 @@
 import { worldRand } from './rng.js';
 import { DIFFICULTY, UNITS, SHIP_TYPES, MAX_LEVEL } from './rules.js';
 import {
-  ownedSystems, hopDistances, validStarts, buildingLevel, defenseLevel, countShips,
-  fleetPower, systemSpacePower, groundDefense, fleetCapacity, getFaction,
+  ownedSystems, hopDistances, buildingLevel, defenseLevel, countShips,
+  fleetPower, systemSpacePower, groundDefense, fleetCapacity, getFaction, isShielded, startOptions,
 } from './world.js';
 import { applyCommand, pendingLevel, unitLocked } from './commands.js';
 
 function botStart(world, f) {
-  const opts = validStarts(world);
+  const opts = startOptions(world).systems;
   if (!opts.length) return;
   // Prefer big systems far from the core of other empires.
   let best = null, bestScore = -Infinity;
@@ -25,7 +25,7 @@ function isFrontier(world, s, fid) {
 }
 
 function econ(world, f, s, ctx) {
-  if (s.bq.length > 0) return false;
+  if (s.bq.length > (f.credits > 3000 ? 1 : 0)) return false;
   const empty = s.buildings.findIndex((b, i) => !b && !s.bq.some((q) => q.slot === i));
   const types = s.buildings.filter(Boolean).map((b) => b.type);
   const towns = types.filter((t) => t === 'town').length;
@@ -62,17 +62,19 @@ function econ(world, f, s, ctx) {
 }
 
 function military(world, f, s, ctx) {
-  if (s.uq.length >= 2) return;
+  if (s.uq.length >= 4) return;
   const yard = buildingLevel(s, 'shipyard');
   const bar = buildingLevel(s, 'barracks');
-  if (bar > 0 && s.troops < ctx.troopTarget) {
-    const n = Math.min(25, Math.max(5, Math.floor(f.credits / 60)));
-    applyCommand(world, f.id, { type: 'train', sys: s.id, unit: 'marine', count: n });
+  // Marines first: without them nothing ever gets conquered.
+  if (bar > 0 && s.troops < ctx.troopTarget && !s.uq.some((q) => q.unit === 'marine')) {
+    const afford = Math.floor(Math.min(f.credits / 15, f.metal / 5) * 0.5);
+    const n = Math.min(60, Math.max(0, Math.min(afford, ctx.troopTarget - s.troops + 10)));
+    if (n > 0) applyCommand(world, f.id, { type: 'train', sys: s.id, unit: 'marine', count: n });
   }
-  if (yard > 0) {
+  if (yard > 0 && s.uq.filter((q) => q.unit !== 'marine').length < 2) {
     const cap = fleetCapacity(s.ships);
     let unit;
-    if (cap < Math.min(s.troops, 60) && worldRand(world) < 0.7) unit = 'transport';
+    if (cap < Math.min(s.troops, 80) && worldRand(world) < 0.7) unit = 'transport';
     else {
       const opts = SHIP_TYPES.filter((t) => t !== 'transport' && !unitLocked(s, t));
       const weights = { fighter: 3, corvette: 3, frigate: 3, cruiser: 2, dreadnought: 1 };
@@ -82,8 +84,8 @@ function military(world, f, s, ctx) {
       for (const t of opts) { r -= weights[t]; if (r <= 0) { unit = t; break; } }
     }
     const c = UNITS[unit].cost;
-    const afford = Math.floor(Math.min(f.credits / c.c, f.metal / c.m) * 0.6);
-    const n = Math.max(0, Math.min(8, afford));
+    const afford = Math.floor(Math.min(f.credits / c.c, f.metal / c.m) * 0.5);
+    const n = Math.max(0, Math.min(30, afford));
     if (n > 0) applyCommand(world, f.id, { type: 'train', sys: s.id, unit, count: n });
   }
 }
@@ -114,6 +116,7 @@ function attack(world, f, d, ctx) {
     let best = null, bestScore = -Infinity;
     for (const t of world.systems) {
       if (t.owner === f.id || hops[t.id] > 2 || hops[t.id] === 0 || targeted.has(t.id)) continue;
+      if (isShielded(world, t.owner)) continue;
       const sp = systemSpacePower(t);
       const gd = groundDefense(t);
       if (myPow < sp * d.margin + 4) continue;
@@ -164,11 +167,12 @@ function think(world, f, d) {
   const order = mine.slice().sort(() => worldRand(world) - 0.5);
   const econFirst = worldRand(world) < d.econ;
   let econActions = 0;
-  const maxEcon = 1 + Math.floor(mine.length / 3);
+  const maxEcon = 1 + Math.floor(mine.length / 3) + Math.floor(f.credits / 4000);
   const doEcon = () => {
     for (const s of order) {
       if (econActions >= maxEcon) break;
       if (econ(world, f, s, ctx)) econActions++;
+      if (econActions < maxEcon && f.credits > 3000 && econ(world, f, s, ctx)) econActions++;
     }
   };
   if (econFirst) doEcon();

@@ -1,7 +1,8 @@
 // Player/bot actions. Same validation runs on the server, offline, and for bots.
-import { BUILDINGS, UNITS, SHIP_TYPES, MAX_LEVEL, MAX_QUEUE, buildingCost, buildingTime } from './rules.js';
+import { BUILDINGS, UNITS, SHIP_TYPES, MAX_LEVEL, MAX_QUEUE, START, buildingCost, buildingTime } from './rules.js';
 import {
   getFaction, buildingLevel, canAfford, validStart, settleStart, fleetCapacity, countShips, lanePath,
+  startOptions, isShielded,
 } from './world.js';
 import { launchFleet } from './combat.js';
 
@@ -61,6 +62,24 @@ export function applyCommand(world, fid, cmd) {
     if (f.alive) return fail('You already have a homeworld');
     if (!validStart(world, cmd.sys)) return fail('Too close to another empire');
     settleStart(world, f, cmd.sys);
+    return ok();
+  }
+  if (cmd.type === 'adopt') {
+    // Take command of a CPU empire (only offered when the galaxy is full).
+    if (f.alive) return fail('You already have an empire');
+    if (!startOptions(world).adopt.includes(cmd.faction)) return fail('Cannot take that empire');
+    const bot = getFaction(world, cmd.faction);
+    for (const s of world.systems) if (s.owner === bot.id) s.owner = f.id;
+    for (const fl of world.fleets) if (fl.owner === bot.id) fl.owner = f.id;
+    f.credits = Math.max(START.credits, bot.credits);
+    f.metal = Math.max(START.metal, bot.metal);
+    f.capital = bot.capital;
+    f.started = true;
+    f.alive = true;
+    f.shieldUntil = world.time + SHIELD_TIME;
+    bot.alive = false;
+    bot.started = true;
+    bot.retired = true;
     return ok();
   }
   if (!f.alive) return fail('Your empire has fallen');
@@ -130,6 +149,7 @@ export function applyCommand(world, fid, cmd) {
       if (troops < 0 || troops > from.troops) return fail('Not enough marines');
       if (troops > fleetCapacity(ships)) return fail('Not enough room for marines');
       if (!lanePath(world, from.id, to.id)) return fail('No route');
+      if (to.owner !== f.id && isShielded(world, to.owner)) return fail('That empire is under a newcomer shield');
       for (const [t, n] of Object.entries(ships)) {
         from.ships[t] -= n;
         if (from.ships[t] <= 0) delete from.ships[t];

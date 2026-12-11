@@ -1,7 +1,7 @@
 // The simulation tick. Runs on the server (online) or in the app (solo).
 import { VICTORY_SHARE } from './rules.js';
 import {
-  getFaction, systemIncome, maxStHp, maxDefHp, pushEvent, dist, factionIncome,
+  getFaction, systemIncome, maxStHp, maxDefHp, pushEvent, dist, factionIncome, factionUpkeep,
 } from './world.js';
 import { resolveArrival } from './combat.js';
 import { runAI } from './ai.js';
@@ -108,6 +108,10 @@ export function step(world, realDt) {
     processBuild(world, s, dt);
     processUnits(world, s, dt);
   }
+  for (const f of world.factions) {
+    if (!f.alive) continue;
+    f.credits = Math.max(0, f.credits - factionUpkeep(world, f.id) * dt);
+  }
   moveFleets(world, dt);
   runAI(world);
   checkVictory(world);
@@ -152,7 +156,7 @@ export function predict(world, realDt) {
   for (const f of world.factions) {
     if (!f.alive) continue;
     const inc = factionIncome(world, f.id);
-    f.credits += inc.c * dt;
+    f.credits = Math.max(0, f.credits + (inc.c - factionUpkeep(world, f.id)) * dt);
     f.metal += inc.m * dt;
   }
 }

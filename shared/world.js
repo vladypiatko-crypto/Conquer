@@ -109,6 +109,18 @@ export function factionIncome(world, fid) {
   return { c, m };
 }
 
+// Credits per game-second spent keeping ships and marines fed and fueled.
+export function factionUpkeep(world, fid) {
+  let u = 0;
+  const add = (ships, troops) => {
+    for (const t of SHIP_TYPES) if (ships[t]) u += ships[t] * UNITS[t].upkeep;
+    u += troops * UNITS.marine.upkeep;
+  };
+  for (const s of world.systems) if (s.owner === fid) add(s.ships, s.troops);
+  for (const fl of world.fleets) if (fl.owner === fid) add(fl.ships, fl.troops);
+  return u;
+}
+
 export function ownedSystems(world, fid) {
   return world.systems.filter((s) => s.owner === fid);
 }
@@ -224,21 +236,43 @@ export function pushEvent(world, ev) {
   return ev;
 }
 
-export function validStart(world, sysId) {
-  const sys = world.systems[sysId];
-  if (!sys || sys.owner != null || sys.size < 2) return false;
+// Where a new empire may settle. Rules relax as the galaxy fills up; when no free
+// system is left at all, a newcomer takes command of the weakest CPU empire instead.
+export function startOptions(world) {
   const owned = world.systems.filter((s) => s.owner != null).map((s) => s.id);
-  if (owned.length === 0) return true;
-  const h = hopDistances(world, owned);
-  return h[sysId] >= 3;
+  const h = owned.length ? hopDistances(world, owned) : null;
+  const free = world.systems.filter((s) => s.owner == null);
+  const tiers = [
+    (s) => s.size >= 2 && (!h || h[s.id] >= 3),
+    (s) => s.size >= 2 && (!h || h[s.id] >= 2),
+    (s) => !h || h[s.id] >= 2,
+    () => true,
+  ];
+  for (const ok of tiers) {
+    const systems = free.filter(ok).map((s) => s.id);
+    if (systems.length) return { systems, adopt: [] };
+  }
+  const bots = world.factions
+    .filter((f) => f.isBot && f.alive)
+    .map((f) => ({ id: f.id, n: world.systems.filter((s) => s.owner === f.id).length }))
+    .filter((b) => b.n > 0)
+    .sort((a, b) => a.n - b.n);
+  return { systems: [], adopt: bots.slice(0, 3).map((b) => b.id) };
+}
+
+export function validStart(world, sysId) {
+  return startOptions(world).systems.includes(sysId);
 }
 
 export function validStarts(world) {
-  const owned = world.systems.filter((s) => s.owner != null).map((s) => s.id);
-  const h = owned.length ? hopDistances(world, owned) : null;
-  return world.systems
-    .filter((s) => s.owner == null && s.size >= 2 && (!h || h[s.id] >= 3))
-    .map((s) => s.id);
+  return startOptions(world).systems;
+}
+
+export const SHIELD_TIME = 1800;
+
+export function isShielded(world, fid) {
+  const f = getFaction(world, fid);
+  return !!(f && f.alive && f.shieldUntil && world.time < f.shieldUntil);
 }
 
 export function settleStart(world, faction, sysId) {
@@ -259,6 +293,7 @@ export function settleStart(world, faction, sysId) {
   faction.alive = true;
   faction.credits = START.credits;
   faction.metal = START.metal;
+  faction.shieldUntil = world.time + SHIELD_TIME;
   pushEvent(world, { type: 'start', sys: sysId, owner: faction.id });
 }
 
