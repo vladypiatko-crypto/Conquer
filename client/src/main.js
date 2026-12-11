@@ -4,7 +4,7 @@ import './style.css';
 import { Renderer } from './render/renderer.js';
 import { Hud } from './ui/hud.js';
 import { LocalSource } from './game/local.js';
-import { RemoteSource, defaultServerUrl, profile } from './game/remote.js';
+import { RemoteSource, defaultServerUrl, normalizeServerUrl, profile } from './game/remote.js';
 import { unlockAudio, sfx } from './audio.js';
 import { esc, fmtTime } from './ui/util.js';
 import { createWorld, addFaction, step, randomSeed, BOT_NAMES, SPEEDS, DIFFICULTY } from '../../shared/index.js';
@@ -148,7 +148,7 @@ const app = {
     ui.innerHTML = `<div class="screen"><div class="card px">
       <h2>PLAY ONLINE</h2>
       <div class="opt"><label>YOUR NAME</label><input class="txt" id="on-name" maxlength="16" placeholder="Commander" value="${esc(p.name)}"></div>
-      <div class="opt"><label>SERVER</label><input class="txt" id="on-url" value="${esc(defaultServerUrl())}" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+      <div class="opt"><label>SERVER</label><input class="txt" id="on-url" value="${esc(defaultServerUrl())}" placeholder="wss://your-server/ws" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
       ${error ? `<p class="red-t">${esc(error)}</p>` : ''}
       <button class="btn big wide yellow" data-connect>CONNECT</button>
       <div id="on-worlds"></div>
@@ -160,7 +160,9 @@ const app = {
       unlockAudio();
       sfx.tap();
       const name = ui.querySelector('#on-name').value.trim().slice(0, 16) || 'Commander';
-      const url = ui.querySelector('#on-url').value.trim();
+      let url = ui.querySelector('#on-url').value.trim();
+      if (!url) return this.onlineScreen('Enter the address of a Conquer server (ask whoever hosts it).');
+      url = normalizeServerUrl(url);
       localStorage.setItem('conquer.name', name);
       localStorage.setItem('conquer.server', url);
       e.target.disabled = true;

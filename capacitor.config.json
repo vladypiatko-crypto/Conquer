@@ -1,0 +1,17 @@
+{
+  "appId": "com.conquer.universe",
+  "appName": "Conquer",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#05060d"
+  },
+  "ios": {
+    "backgroundColor": "#05060d",
+    "contentInset": "never"
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}

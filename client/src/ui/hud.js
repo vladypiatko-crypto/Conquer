@@ -157,7 +157,7 @@ export class Hud {
     switch (a) {
       case 'menu': return this.showMenu();
       case 'home': if (this.me?.capital != null) { this.r.focus(this.me.capital, 0.4, 0.2); this.select(this.me.capital); } return;
-      case 'fit': this.r.camTarget = null; return this.r.fitAll();
+      case 'fit': this.select(null); this.r.camTarget = null; return this.r.fitAll();
       case 'ranks': return this.showRanks();
       case 'close': return this.select(null);
       case 'tab': this.tab = d.tab; this.slot = null; this.sig = ''; return;
