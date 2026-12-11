@@ -228,6 +228,7 @@ export function resolveArrival(world, fleet) {
   const ev = {
     type: 'battle',
     sys: sys.id,
+    from: fleet.path[fleet.path.length - 2],
     att: owner,
     def: defender,
     attForce,

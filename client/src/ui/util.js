@@ -1,0 +1,29 @@
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+export function fmt(n) {
+  n = Math.floor(n);
+  const a = Math.abs(n);
+  if (a < 10000) return String(n);
+  if (a < 1e6) return (n / 1000).toFixed(a < 100000 ? 1 : 0) + 'K';
+  if (a < 1e9) return (n / 1e6).toFixed(a < 1e7 ? 2 : 1) + 'M';
+  return (n / 1e9).toFixed(2) + 'B';
+}
+
+export function fmtTime(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  if (sec < 60) return sec + 's';
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return m + 'm' + (s ? ' ' + String(s).padStart(2, '0') + 's' : '');
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h < 24) return h + 'h ' + String(mm).padStart(2, '0') + 'm';
+  const d = Math.floor(h / 24);
+  return d + 'd ' + (h % 24) + 'h';
+}
+
+export function el(html) {
+  const t = document.createElement('template');
+  t.innerHTML = html.trim();
+  return t.content.firstElementChild;
+}

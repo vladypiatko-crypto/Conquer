@@ -6,3 +6,4 @@ export * from './combat.js';
 export * from './commands.js';
 export * from './ai.js';
 export * from './sim.js';
+export * from './protocol.js';

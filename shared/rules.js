@@ -76,31 +76,31 @@ export const SHIP_TYPES = ['fighter', 'corvette', 'transport', 'frigate', 'cruis
 
 export const UNITS = {
   fighter: {
-    name: 'Fighter', cost: { c: 40, m: 15 }, time: 12, atk: 4, hp: 12, speed: 2.4, cap: 0, upkeep: 0.03,
+    name: 'Fighter', cost: { c: 40, m: 15 }, time: 12, atk: 4, hp: 12, speed: 2.4, cap: 0, upkeep: 0.015,
     req: { shipyard: 1 }, desc: 'Fast and cheap. Great for swarming.',
   },
   corvette: {
-    name: 'Corvette', cost: { c: 90, m: 45 }, time: 25, atk: 9, hp: 30, speed: 2.0, cap: 2, upkeep: 0.06,
+    name: 'Corvette', cost: { c: 90, m: 45 }, time: 25, atk: 9, hp: 30, speed: 2.0, cap: 2, upkeep: 0.03,
     req: { shipyard: 1 }, desc: 'Solid escort. Carries 2 marines.',
   },
   transport: {
-    name: 'Transport', cost: { c: 80, m: 60 }, time: 25, atk: 0, hp: 45, speed: 1.8, cap: 20, upkeep: 0.04,
+    name: 'Transport', cost: { c: 80, m: 60 }, time: 25, atk: 0, hp: 45, speed: 1.8, cap: 20, upkeep: 0.02,
     req: { shipyard: 1 }, desc: 'Unarmed. Carries 20 marines for invasions.',
   },
   frigate: {
-    name: 'Frigate', cost: { c: 220, m: 130 }, time: 50, atk: 22, hp: 80, speed: 1.6, cap: 4, upkeep: 0.14,
+    name: 'Frigate', cost: { c: 220, m: 130 }, time: 50, atk: 22, hp: 80, speed: 1.6, cap: 4, upkeep: 0.07,
     req: { shipyard: 2 }, desc: 'Heavy guns. Needs Shipyard L2.',
   },
   cruiser: {
-    name: 'Cruiser', cost: { c: 550, m: 350 }, time: 110, atk: 55, hp: 220, speed: 1.3, cap: 10, upkeep: 0.35,
+    name: 'Cruiser', cost: { c: 550, m: 350 }, time: 110, atk: 55, hp: 220, speed: 1.3, cap: 10, upkeep: 0.18,
     req: { shipyard: 3 }, desc: 'Line-of-battle ship. Needs Shipyard L3.',
   },
   dreadnought: {
-    name: 'Dreadnought', cost: { c: 1600, m: 1100 }, time: 300, atk: 160, hp: 700, speed: 0.9, cap: 30, upkeep: 1.0,
+    name: 'Dreadnought', cost: { c: 1600, m: 1100 }, time: 300, atk: 160, hp: 700, speed: 0.9, cap: 30, upkeep: 0.5,
     req: { shipyard: 4, station: 1 }, desc: 'Planet-breaker. Needs Shipyard L4 + Station.',
   },
   marine: {
-    name: 'Marine', cost: { c: 15, m: 5 }, time: 4, atk: 0, hp: 0, speed: 0, cap: 0, upkeep: 0.01,
+    name: 'Marine', cost: { c: 15, m: 5 }, time: 4, atk: 0, hp: 0, speed: 0, cap: 0, upkeep: 0.004,
     req: { barracks: 1 }, desc: 'Ground troops. Ride in ships to invade.',
   },
 };
