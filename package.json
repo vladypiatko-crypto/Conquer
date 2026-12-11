@@ -19,12 +19,12 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
-    "vite": "^5.4.0",
-    "@fontsource/press-start-2p": "^5.1.0",
-    "@fontsource/pixelify-sans": "^5.1.0",
-    "@capacitor/core": "^6.1.0",
-    "@capacitor/cli": "^6.1.0",
     "@capacitor/android": "^6.1.0",
-    "@capacitor/ios": "^6.1.0"
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/ios": "^6.1.0",
+    "@fontsource/press-start-2p": "^5.1.0",
+    "@fontsource/vt323": "^5.3.1",
+    "vite": "^5.4.0"
   }
 }

@@ -1,5 +1,5 @@
 // What goes over the wire. Static galaxy data is sent once; after that only what changes.
-const DYN_KEYS = ['owner', 'buildings', 'station', 'bq', 'uq', 'ships', 'troops', 'stHp', 'defHp'];
+const DYN_KEYS = ['owner', 'buildings', 'roads', 'rev', 'station', 'bq', 'uq', 'ships', 'troops', 'stHp', 'defHp'];
 
 export function dynamicState(world) {
   return {

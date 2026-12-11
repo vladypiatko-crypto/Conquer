@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   generateGalaxy, createWorld, addFaction, applyCommand, step, catchUp, validStarts,
-  hopDistances, ownedSystems, buildingLevel, countShips, lanePath,
+  hopDistances, ownedSystems, buildingLevel, countShips, lanePath, surface, frontierTiles, networks,
+  yieldMult, systemIncome, TILE, isBuildable,
 } from '../shared/index.js';
 
 function setup(seed = 42, size = 40) {
@@ -42,15 +43,19 @@ test('building completes after its build time and pays income', () => {
   const start = validStarts(world)[0];
   applyCommand(world, me.id, { type: 'start', sys: start });
   const sys = world.systems[start];
-  const slot = sys.buildings.findIndex((b) => !b);
+  const spot = frontierTiles(sys)[0];
+  const sv = surface(sys);
+  const x = spot % sv.w, y = Math.floor(spot / sv.w);
   const c0 = me.credits;
-  const r = applyCommand(world, me.id, { type: 'build', sys: start, slot, building: 'town' });
+  const r = applyCommand(world, me.id, { type: 'build', sys: start, x, y, building: 'town' });
   assert.ok(r.ok, r.error);
   assert.ok(me.credits < c0);
+  const slot = sys.bq[0].slot;
   run(world, 44);
-  assert.equal(sys.buildings[slot], null, 'not finished yet');
+  assert.ok(!sys.buildings[slot], 'not finished yet');
   run(world, 2);
-  assert.deepEqual(sys.buildings[slot], { type: 'town', level: 1 });
+  assert.deepEqual(sys.buildings[slot], { type: 'town', level: 1, x, y });
+  assert.ok(!applyCommand(world, me.id, { type: 'build', sys: start, x, y, building: 'factory' }).ok, 'tile is taken');
   const r2 = applyCommand(world, me.id, { type: 'upgrade', sys: start, slot });
   assert.ok(r2.ok, r2.error);
   run(world, 80);
@@ -62,8 +67,10 @@ test('cannot build without resources', () => {
   const start = validStarts(world)[0];
   applyCommand(world, me.id, { type: 'start', sys: start });
   me.credits = 0;
-  const slot = world.systems[start].buildings.findIndex((b) => !b);
-  assert.equal(applyCommand(world, me.id, { type: 'build', sys: start, slot, building: 'town' }).ok, false);
+  const sys = world.systems[start];
+  const spot = frontierTiles(sys)[0];
+  const w = surface(sys).w;
+  assert.equal(applyCommand(world, me.id, { type: 'build', sys: start, x: spot % w, y: Math.floor(spot / w), building: 'town' }).ok, false);
 });
 
 test('training delivers units one by one', () => {
@@ -88,7 +95,7 @@ test('fleet with marines conquers a weak neutral system', () => {
   const target = world.systems[home.lanes[0]];
   target.ships = {};
   target.troops = 5;
-  target.buildings = target.buildings.map(() => null);
+  target.buildings = [];
   target.defHp = 0;
   home.ships = { fighter: 10, transport: 2 };
   home.troops = 30;
@@ -165,4 +172,58 @@ test('save, load and catch up while the phone is off', () => {
   assert.ok(Array.isArray(events));
   const meNow = loaded.factions[0];
   assert.ok(meNow.credits > credits || !meNow.alive, 'earned money while away');
+});
+
+test('surfaces are deterministic and the landing zone is solid ground', () => {
+  const { world } = setup();
+  for (const sys of world.systems) {
+    const a = surface(sys), b = surface({ ...sys });
+    assert.deepEqual([...a.tiles], [...b.tiles]);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      assert.equal(a.tiles[(a.cy + dy) * a.w + a.cx + dx], TILE.LAND);
+    }
+  }
+});
+
+test('roads connect far buildings and connected towns earn more', () => {
+  const { world, me } = setup();
+  const start = validStarts(world)[0];
+  applyCommand(world, me.id, { type: 'start', sys: start });
+  const sys = world.systems[start];
+  const sv = surface(sys);
+  me.credits = me.metal = 1e6;
+  // Find a free buildable tile two steps right of the hub area, with buildable ground between.
+  const occupied = new Set([sv.hub, ...sys.buildings.map((b) => b.y * sv.w + b.x)]);
+  let far = null;
+  for (let i = 0; i < sv.tiles.length && !far; i++) {
+    const x = i % sv.w, y = Math.floor(i / sv.w);
+    if (!isBuildable(sv.tiles[i]) || occupied.has(i)) continue;
+    const nearNet = [...occupied].some((o) => Math.abs((o % sv.w) - x) + Math.abs(Math.floor(o / sv.w) - y) <= 1);
+    if (nearNet) continue;
+    // Walk a straight road back toward the hub column/row.
+    const path = [];
+    let cx = x, cy = y, ok = true;
+    while (!(Math.abs(cx - sv.cx) + Math.abs(cy - sv.cy) <= 1)) {
+      if (cx !== sv.cx) cx += Math.sign(sv.cx - cx); else cy += Math.sign(sv.cy - cy);
+      const j = cy * sv.w + cx;
+      if (occupied.has(j)) break;
+      if (!isBuildable(sv.tiles[j])) { ok = false; break; }
+      path.push(j);
+    }
+    if (ok) far = { x, y, path };
+  }
+  assert.ok(far, 'found a spot to test');
+  assert.ok(applyCommand(world, me.id, { type: 'build', sys: start, x: far.x, y: far.y, building: 'town' }).ok);
+  for (let t = 0; t < 50; t++) step(world, 1);
+  const slot = sys.buildings.findIndex((b) => b && b.x === far.x && b.y === far.y);
+  assert.ok(slot >= 0);
+  assert.equal(networks(sys).per[slot].connected, false, 'lonely town starts disconnected');
+  const lonely = yieldMult(sys, slot);
+  const r = applyCommand(world, me.id, { type: 'road', sys: start, tiles: far.path });
+  assert.ok(r.ok, r.error);
+  assert.equal(networks(sys).per[slot].connected, true, 'road links it to the hub');
+  assert.ok(yieldMult(sys, slot) > lonely, 'connected town earns more');
+  const before = systemIncome(world, sys).c;
+  assert.ok(applyCommand(world, me.id, { type: 'demolish', sys: start, x: far.path[0] % sv.w, y: Math.floor(far.path[0] / sv.w) }).ok);
+  assert.ok(systemIncome(world, sys).c < before, 'cutting the road hurts income');
 });

@@ -5,6 +5,9 @@ import {
   startOptions, isShielded,
 } from './world.js';
 import { launchFleet } from './combat.js';
+import {
+  surface, canPlace, freeSlot, buildingCount, maxBuildings, occupancy, isBuildable, tileIndex, ROAD_COST,
+} from './surface.js';
 
 const fail = (error) => ({ ok: false, error });
 const ok = (extra = {}) => ({ ok: true, ...extra });
@@ -90,21 +93,31 @@ export function applyCommand(world, fid, cmd) {
       if (!sys) return fail('Not your system');
       const def = BUILDINGS[cmd.building];
       if (!def) return fail('Unknown building');
-      const slot = def.orbital ? -1 : cmd.slot;
-      if (slot !== -1 && (!Number.isInteger(slot) || slot < 0 || slot >= sys.buildings.length)) return fail('Bad slot');
-      if (pendingType(sys, slot) !== null && !(slot === -1 && pendingLevel(sys, -1) === 0)) return fail('Slot is taken');
+      let slot = -1;
+      if (def.orbital) {
+        if (pendingLevel(sys, -1) > 0) return fail('Already has a station');
+      } else {
+        if (!Number.isInteger(cmd.x) || !Number.isInteger(cmd.y)) return fail('Pick a spot on the surface');
+        const err = canPlace(sys, cmd.x, cmd.y);
+        if (err) return fail(err);
+        if (buildingCount(sys) >= maxBuildings(sys, f.capital === sys.id)) return fail('No room left on this planet');
+        slot = freeSlot(sys);
+      }
       if (sys.bq.length >= MAX_QUEUE) return fail('Build queue full');
       const cost = buildingCost(cmd.building, 1);
       if (!canAfford(f, cost)) return fail('Not enough resources');
       pay(f, cost);
       const t = buildingTime(cmd.building, 1);
-      sys.bq.push({ building: cmd.building, slot, level: 1, time: t, total: t, cost });
+      const item = { building: cmd.building, slot, level: 1, time: t, total: t, cost };
+      if (!def.orbital) { item.x = cmd.x; item.y = cmd.y; }
+      sys.bq.push(item);
       return ok();
     }
     case 'upgrade': {
       const sys = ownSys(world, f, cmd.sys);
       if (!sys) return fail('Not your system');
       const slot = cmd.slot;
+      if (!Number.isInteger(slot) || slot < -1) return fail('Bad slot');
       const type = pendingType(sys, slot);
       if (!type || (slot === -1 && pendingLevel(sys, -1) === 0)) return fail('Nothing to upgrade');
       const next = pendingLevel(sys, slot) + 1;
@@ -158,6 +171,39 @@ export function applyCommand(world, fid, cmd) {
       const mode = to.owner === f.id ? 'move' : 'attack';
       const fleet = launchFleet(world, f.id, from.id, to.id, ships, troops, mode);
       return ok({ fleet: fleet.id });
+    }
+    case 'road': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      if (!Array.isArray(cmd.tiles) || cmd.tiles.length === 0 || cmd.tiles.length > 80) return fail('Bad road');
+      const sv = surface(sys);
+      const occ = occupancy(sys);
+      const place = [...new Set(cmd.tiles)].filter((i) => Number.isInteger(i) && i >= 0 && i < sv.w * sv.h && isBuildable(sv.tiles[i]) && !occ.has(i));
+      if (!place.length) return fail('No free ground for a road there');
+      if (!canAfford(f, ROAD_COST, place.length)) return fail('Not enough resources');
+      pay(f, ROAD_COST, place.length);
+      sys.roads = [...(sys.roads || []), ...place];
+      sys.rev = (sys.rev || 0) + 1;
+      return ok({ placed: place.length });
+    }
+    case 'demolish': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      const i = tileIndex(sys, cmd.x, cmd.y);
+      const what = i >= 0 ? occupancy(sys).get(i) : null;
+      if (!what || what.kind === 'hub') return fail('Nothing to demolish there');
+      if (what.kind === 'road') {
+        sys.roads = sys.roads.filter((r) => r !== i);
+      } else if (what.kind === 'pending') {
+        const drop = sys.bq.filter((q) => q.slot === what.slot);
+        for (const q of drop) refund(f, q.cost, 0.75);
+        sys.bq = sys.bq.filter((q) => !drop.includes(q));
+      } else {
+        if (sys.bq.some((q) => q.slot === what.slot)) return fail('Cancel its upgrade first');
+        sys.buildings[what.slot] = null;
+      }
+      sys.rev = (sys.rev || 0) + 1;
+      return ok();
     }
     case 'cancel': {
       const sys = ownSys(world, f, cmd.sys);

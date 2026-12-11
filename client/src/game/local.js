@@ -4,7 +4,7 @@ import {
   createWorld, addFaction, step, catchUp, applyCommand, randomSeed, BOT_NAMES, SPEEDS,
 } from '../../../shared/index.js';
 
-const KEY = 'conquer.solo.v1';
+const KEY = 'conquer.solo.v2';
 const STEP = 0.25;
 
 export class LocalSource {

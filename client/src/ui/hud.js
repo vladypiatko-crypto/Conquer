@@ -9,6 +9,9 @@ import {
   isShielded, buildingLevel, defenseLevel, maxStHp, maxDefHp, canAfford, power, shipStrength,
 } from '../../../shared/world.js';
 import { pendingLevel, pendingType, unitLocked, unitSpeedBonus } from '../../../shared/commands.js';
+import {
+  surface, networks, yieldMult, maxBuildings, buildingCount, occupancy, TILE, tileBonus, ROAD_COST, cities,
+} from '../../../shared/surface.js';
 import { iconUrl } from '../render/sprites.js';
 import { renderPlanetStrip, FRAMES } from '../render/planets.js';
 import { sfx, vibrate, soundEnabled, setSound } from '../audio.js';
@@ -38,6 +41,12 @@ export class Hud {
     this.planetImgs = new Map();
     this.mount();
     renderer.onTap = (id) => this.tap(id);
+    renderer.onEnterSurface = (id) => this.enterSurface(id);
+    renderer.onExitSurface = () => this.exitSurface();
+    renderer.onSurfaceTap = (t) => this.surfaceTap(t);
+    renderer.onRoad = (tiles) => this.placeRoad(tiles);
+    renderer.canEditSurface = () => this.surfSys()?.owner === this.myId && this.myId != null;
+    this.ssig = '';
     source.onEvent((ev) => this.onEvent(ev));
     if (source.onAway) source.onAway((a) => this.showAway(a));
     const fx = renderer.fx;
@@ -91,6 +100,7 @@ export class Hud {
       <div id="toasts"></div>
       <div id="banner"></div>
       <div id="panel" class="px hidden"></div>
+      <div id="surfbar" class="px hidden"></div>
       <div id="modal"></div>
       <div id="conn" class="conn px hidden"></div>`;
     this.$ = (id) => document.getElementById(id);
@@ -119,6 +129,11 @@ export class Hud {
     this.root.removeEventListener('input', this.onInput);
     this.root.innerHTML = '';
     this.r.onTap = () => {};
+    this.r.onEnterSurface = () => {};
+    this.r.onExitSurface = () => {};
+    this.r.onSurfaceTap = () => {};
+    this.r.onRoad = () => {};
+    this.r.view = 'galaxy';
     this.r.selected = null;
     this.r.highlights = new Set();
   }
@@ -179,6 +194,16 @@ export class Hud {
       case 'help': return this.showHelp();
       case 'quit': this.closeModal(); return this.app.quit();
       case 'newgame': this.closeModal(); return this.app.newGameScreen();
+      case 'surface': return this.enterSurface(this.sel);
+      case 'exitsurf': return this.exitSurface();
+      case 'tool': this.r.surface.tool = d.tool; this.r.surface.armed = null; if (d.tool !== 'select') this.r.surface.selected = null; this.ssig = ''; return;
+      case 'sup': return this.cmd({ type: 'upgrade', sys: this.r.surface.sysId, slot: Number(d.slot) });
+      case 'sdemolish': {
+        const sv = this.r.surface;
+        const ss = this.surfSys();
+        const w = surface(ss).w;
+        return this.cmd({ type: 'demolish', sys: ss.id, x: sv.selected % w, y: Math.floor(sv.selected / w) }, sfx.explosion).then((r) => { if (r.ok) sv.selected = null; });
+      }
       case 'focus': this.closeModal(); this.r.focus(Number(d.sys), null, 0.2); return this.select(Number(d.sys));
       default:
     }
@@ -350,6 +375,175 @@ export class Hud {
     }
   }
 
+  // ---------- planet surface (city building) ----------
+  surfSys() {
+    return this.r.view === 'surface' ? this.r.surface.sys : null;
+  }
+
+  enterSurface(id) {
+    if (id == null) return;
+    this.mode = this.mode === 'target' ? 'normal' : this.mode;
+    this.sendFrom = null;
+    this.select(null);
+    this.r.enterSurface(id);
+    this.r.surface.tool = 'select';
+    this.ssig = '';
+    sfx.launch();
+    vibrate(30);
+    this.$('sidebtns').classList.add('hidden');
+  }
+
+  exitSurface() {
+    const id = this.r.surface.sysId;
+    this.r.exitSurface();
+    this.$('surfbar').classList.add('hidden');
+    this.$('sidebtns').classList.remove('hidden');
+    sfx.select();
+    if (id != null) this.select(id);
+  }
+
+  async surfaceTap(t) {
+    const sv = this.r.surface;
+    const sys = this.surfSys();
+    if (!sys) return;
+    this.ssig = '';
+    if (!t) { sv.selected = null; sv.armed = null; return; }
+    const mine = sys.owner === this.myId;
+    if (sv.tool === 'select' || !mine) {
+      sv.selected = sv.selected === t.i ? null : t.i;
+      sfx.tap();
+      return;
+    }
+    if (sv.tool === 'demolish') {
+      if (sv.armed === t.i) {
+        sv.armed = null;
+        const r = await this.cmd({ type: 'demolish', sys: sys.id, x: t.x, y: t.y }, sfx.explosion);
+        if (r.ok) sv.pop(t.x, t.y, '#9aa3b8', 18);
+      } else {
+        sv.armed = t.i;
+        sfx.tap();
+      }
+      return;
+    }
+    if (BUILDINGS[sv.tool]) {
+      const r = await this.cmd({ type: 'build', sys: sys.id, building: sv.tool, x: t.x, y: t.y });
+      if (r.ok) {
+        sv.pop(t.x, t.y, '#ffd23f');
+        vibrate(20);
+      }
+    }
+  }
+
+  async placeRoad(tiles) {
+    const sys = this.surfSys();
+    if (!sys) return;
+    const r = await this.cmd({ type: 'road', sys: sys.id, tiles }, sfx.build);
+    if (r.ok) {
+      const w = surface(sys).w;
+      for (const i of tiles.slice(0, 12)) this.r.surface.pop(i % w, Math.floor(i / w), '#c9d3e6', 4);
+    }
+  }
+
+  buildingYield(sys, slot) {
+    const b = sys.buildings[slot];
+    const sp = this.world.speed * 60;
+    const pt = PLANET_TYPES[sys.type];
+    if (b.type === 'town') return `+${fmt(0.8 * levelCurve(b.level) * yieldMult(sys, slot) * pt.credits * sp)} credits/min`;
+    if (b.type === 'factory') return `+${fmt(0.55 * levelCurve(b.level) * yieldMult(sys, slot) * pt.metal * sp)} metal/min`;
+    return this.effect(b.type, b.level, sys);
+  }
+
+  linkText(sys, slot) {
+    const b = sys.buildings[slot];
+    const info = networks(sys).per[slot];
+    if (!info || (b.type !== 'town' && b.type !== 'factory')) return '';
+    const bits = [];
+    if (!info.connected) bits.push('<span class="red-t">NOT CONNECTED: build a road to the hub (-40%)</span>');
+    else if (b.type === 'town') bits.push(info.towns >= 4 ? `<span class="c">CITY of ${info.towns} towns +${Math.round(Math.min(1, 0.12 * (info.towns - 1)) * 100)}%</span>` : `<span class="green-t">Connected · ${info.towns} town${info.towns > 1 ? 's' : ''} linked (+${Math.round(Math.min(1, 0.12 * (info.towns - 1)) * 100)}%)</span>`);
+    else bits.push(`<span class="green-t">Connected · ${info.towns} town${info.towns === 1 ? '' : 's'} supply workers (+${Math.round(Math.min(0.8, 0.1 * info.towns) * 100)}%)</span>`);
+    if (b.type === 'town' && info.coastal) bits.push('<span class="blue-t">Coastal +25%</span>');
+    if (b.type === 'factory' && info.ore) bits.push('<span class="c">Ore +50%</span>');
+    return bits.join(' · ');
+  }
+
+  surfaceBarHtml(sys) {
+    const sv = this.r.surface;
+    const mine = sys.owner === this.myId;
+    const owner = getFaction(this.world, sys.owner);
+    const isCap = owner && owner.capital === sys.id;
+    const count = buildingCount(sys), max = maxBuildings(sys, isCap);
+    const inc = systemIncome(this.world, sys);
+    const sp = this.world.speed * 60;
+    let h = `<div class="row"><div class="grow"><b class="pname" style="color:${owner ? owner.color : '#dfe6ff'}">${esc(sys.name)}</b>
+      <div class="psub">${mine ? `Buildings ${count}/${max} · <span class="c">+${fmt(inc.c * sp)}c</span> <span class="m">+${fmt(inc.m * sp)}m</span> /min` : esc(owner ? owner.name : 'Natives')}</div></div>
+      <button class="btn small" data-act="exitsurf">SPACE</button></div><div class="sinfo">`;
+    if (!mine) {
+      h += 'Viewing only. Conquer this planet to build here.';
+    } else if (sv.tool === 'select') {
+      const sel = sv.selected;
+      const svf = surface(sys);
+      const occ = sel != null ? occupancy(sys).get(sel) : null;
+      if (sel == null) {
+        h += 'Tap a building to see it or upgrade it. Pick a tool below to build. Drag to look around, pinch out to return to space.';
+      } else if (occ && occ.kind === 'hub') {
+        h += `<b>Colony Hub</b> · Everything linked to the hub (by roads or by touching) earns full income. Linked towns become cities.`;
+      } else if (occ && occ.kind === 'building') {
+        const b = occ.b;
+        const L = pendingLevel(sys, occ.slot);
+        const next = L + 1;
+        h += `<div class="row"><img class="icon l" src="${iconUrl(b.type)}"><div class="grow"><b>${BUILDINGS[b.type].name} L${b.level}</b>
+          <div>${this.buildingYield(sys, occ.slot)}</div><div>${this.linkText(sys, occ.slot)}</div></div></div>
+          <div class="row" style="margin-top:4px">${next <= MAX_LEVEL
+    ? `<button class="btn small yellow" data-act="sup" data-slot="${occ.slot}" ${canAfford(this.me, buildingCost(b.type, next)) ? '' : 'disabled'}>UPGRADE L${next}</button> ${this.costHtml(buildingCost(b.type, next))} <span class="muted">${fmtTime(this.rt(buildingTime(b.type, next)))}</span>`
+    : '<span class="c">MAX LEVEL</span>'}<span class="grow"></span><button class="btn tiny red" data-act="sdemolish">DEMOLISH</button></div>`;
+      } else if (occ && occ.kind === 'pending') {
+        h += `<b>${BUILDINGS[occ.q.building].name}</b> under construction.`;
+      } else if (occ && occ.kind === 'road') {
+        h += `Road. Links buildings to the hub. <button class="btn tiny red" data-act="sdemolish">REMOVE</button>`;
+      } else {
+        const t = svf.tiles[sel];
+        h += {
+          [TILE.LAND]: 'Open ground. Good for anything.',
+          [TILE.ORE]: '<span class="c">Ore deposit.</span> Factories on or next to ore make +50% metal.',
+          [TILE.WATER]: '<span class="blue-t">Water.</span> Towns next to water get +25% credits.',
+          [TILE.ROCK]: 'Mountains. Nothing can be built here.',
+          [TILE.HAZARD]: 'Hazard zone. Nothing can be built here.',
+        }[t];
+      }
+    } else if (sv.tool === 'road') {
+      h += `<b>ROAD</b> ${this.costHtml(ROAD_COST)} per tile. Drag your finger to draw. Link buildings to the hub for full income; 4+ linked towns make a <span class="c">CITY</span>.`;
+    } else if (sv.tool === 'demolish') {
+      h += '<b class="red-t">DEMOLISH</b> Tap a road or building, then tap it again to confirm. No refunds.';
+    } else {
+      const b = sv.tool;
+      const tip = b === 'factory' ? ' <span class="c">+ tiles: ore, +50%.</span>' : b === 'town' ? ' <span class="c">+ tiles: coast, +25%.</span>' : '';
+      h += `<b>${BUILDINGS[b].name}</b> ${this.costHtml(buildingCost(b, 1))} <span class="muted">${fmtTime(this.rt(buildingTime(b, 1)))}</span><br>${BUILDINGS[b].desc} Tap a green tile.${tip}`;
+      if (count >= max) h += '<br><span class="red-t">Planet is full. Upgrade or demolish instead.</span>';
+    }
+    h += '</div>';
+    if (mine) {
+      const tools = [['select', 'fit', 'LOOK'], ['road', 'road', 'ROAD'], ['town', 'town', 'TOWN'], ['factory', 'factory', 'FACTORY'],
+        ['shipyard', 'shipyard', 'YARD'], ['barracks', 'barracks', 'BARRACKS'], ['defense', 'defense', 'DEFENSE'], ['demolish', 'demolish', 'WRECK']];
+      h += `<div class="tools">${tools.map(([t, icon, label]) => `<button class="tool ${sv.tool === t ? 'on' : ''}" data-act="tool" data-tool="${t}">
+        <img class="icon" src="${iconUrl(icon)}"><span>${label}</span></button>`).join('')}</div>`;
+    }
+    return h;
+  }
+
+  updateSurfaceBar() {
+    const bar = this.$('surfbar');
+    const sys = this.surfSys();
+    if (!sys) { bar.classList.add('hidden'); return; }
+    const sv = this.r.surface;
+    const sig = JSON.stringify([sys.id, sys.owner, sv.tool, sv.selected, sv.armed, sys.buildings, (sys.roads || []).length, sys.bq.map((q) => [q.slot, q.level]),
+      this.affordSig(sys), Math.floor((this.me?.credits || 0) / 25), Math.floor((this.me?.metal || 0) / 25)]);
+    if (sig !== this.ssig) {
+      this.ssig = sig;
+      bar.innerHTML = this.surfaceBarHtml(sys);
+      bar.classList.remove('hidden');
+    }
+  }
+
   // ---------- modals ----------
   modal(html) {
     this.$('modal').innerHTML = `<div class="modal-wrap"><div class="modal px">${html}</div></div>`;
@@ -393,10 +587,11 @@ export class Hud {
   showHelp() {
     this.modal(`<h2>HOW TO PLAY</h2><div class="help">
       <p><b>1. Settle.</b> Pick a homeworld. You start with a Town, Factory, Shipyard and Barracks.</p>
-      <p><b>2. Grow.</b> Towns make <span class="c">credits</span>, Factories make <span class="m">metal</span>. Fill empty slots and upgrade buildings (up to L${MAX_LEVEL}).</p>
-      <p><b>3. Arm up.</b> Shipyards build warships, Barracks train marines. Transports carry 20 marines each.</p>
-      <p><b>4. Conquer.</b> Tap one of your planets, open FLEET and send ships to a target, or tap an enemy and hit ATTACK. Win the space battle, then land more marines than they have defenders to take the planet.</p>
-      <p><b>5. Defend.</b> Defense Grids and Space Stations shoot invaders. Keep ships and marines on border worlds.</p>
+      <p><b>2. Build cities.</b> Pinch-zoom into your planet (or tap OPEN SURFACE) and place buildings on exact tiles. Towns make <span class="c">credits</span>, Factories make <span class="m">metal</span>.</p>
+      <p><b>3. Connect.</b> Draw roads with your finger. Buildings linked to your hub earn full income; 4+ linked towns become a <span class="c">CITY</span> (up to +100%). Factories on ore get +50%, towns on the coast +25%. Upgrade up to L${MAX_LEVEL}.</p>
+      <p><b>4. Arm up.</b> Shipyards build warships, Barracks train marines. Transports carry 20 marines each.</p>
+      <p><b>5. Conquer.</b> Tap one of your planets, open FLEET and send ships to a target, or tap an enemy and hit ATTACK. Win the space battle, then land more marines than they have defenders to take the planet.</p>
+      <p><b>6. Defend.</b> Defense Grids and Space Stations shoot invaders. Keep ships and marines on border worlds.</p>
       <p><b>Upkeep:</b> ships and marines cost credits every second, so do not overbuild.</p>
       <p><b>Win</b> by controlling 70% of the galaxy. Time keeps flowing while your phone is off, so check back on your empire!</p>
       </div><button class="btn wide" data-act="modal-close">GOT IT</button>`);
@@ -565,8 +760,14 @@ export class Hud {
     if (this.tick < 0.25) return;
     this.tick = 0;
     this.updateTop();
-    this.updateModebar();
-    this.updatePanel();
+    if (this.r.view === 'surface') {
+      this.$('panel').classList.add('hidden');
+      this.$('modebar').classList.add('hidden');
+      this.updateSurfaceBar();
+    } else {
+      this.updateModebar();
+      this.updatePanel();
+    }
     if (this.slowTick > 1) { this.slowTick = 0; this.checkIncoming(); }
   }
 
@@ -628,6 +829,7 @@ export class Hud {
     let out = '';
     for (const b of Object.keys(BUILDINGS)) out += canAfford(me, buildingCost(b, 1)) ? 1 : 0;
     for (let i = -1; i < sys.buildings.length; i++) {
+      if (i >= 0 && !sys.buildings[i]) continue;
       const t = pendingType(sys, i);
       const L = pendingLevel(sys, i);
       out += t && L > 0 && L < MAX_LEVEL && canAfford(me, buildingCost(t, L + 1)) ? 1 : 0;
@@ -757,55 +959,30 @@ export class Hud {
     const blds = sys.buildings.filter(Boolean);
     if (blds.length) h += `<div class="sect">BUILDINGS</div><div class="garrison">${blds.map((b) => `<div class="chip"><img class="icon s" src="${iconUrl(b.type)}"> ${BUILDINGS[b.type].name} L${b.level}</div>`).join('')}</div>`;
     const sp = systemSpacePower(sys), gd = groundDefense(sys);
-    h += `<p class="muted" style="font-size:13px">Space strength ~${fmt(sp)} · Ground defense ~${fmt(gd)}. Bring more marines than the ground defense to capture it.</p>`;
+    h += `<p class="muted" style="font-size:17px">Space strength ~${fmt(sp)} · Ground defense ~${fmt(gd)}. Bring more marines than the ground defense to capture it.</p>`;
     if (this.me?.alive) h += `<button class="btn big wide red" data-act="attack"><img class="icon s" src="${iconUrl('sword')}"> ATTACK</button>`;
     return h;
   }
 
   buildHtml(sys) {
-    const slotCard = (i) => {
-      const b = i === -1 ? (sys.station ? { type: 'station', level: sys.station.level } : null) : sys.buildings[i];
-      const pend = sys.bq.some((q) => q.slot === i);
-      const pType = pendingType(sys, i);
-      const queuedNew = !b && pend && pType;
-      const cls = `slot ${this.slot === i ? 'sel' : ''} ${!b && !queuedNew ? 'empty' : ''} ${i === -1 ? 'orbit' : ''}`;
-      if (b) return `<button class="${cls}" data-act="slot" data-i="${i}"><img class="icon l" src="${iconUrl(b.type)}"><div>${BUILDINGS[b.type].name}<br><b>L${b.level}</b></div>${pend ? '<span class="pend">UP</span>' : ''}</button>`;
-      if (queuedNew) return `<button class="${cls}" data-act="slot" data-i="${i}"><img class="icon l" src="${iconUrl(pType)}" style="opacity:.5"><div>${BUILDINGS[pType].name}<br><b>BUILDING</b></div></button>`;
-      return `<button class="${cls}" data-act="slot" data-i="${i}"><img class="icon l" src="${iconUrl(i === -1 ? 'station' : 'empty')}" style="${i === -1 ? 'opacity:.35' : ''}"><div>${i === -1 ? 'Orbit' : 'Empty'}<br><b>+ BUILD</b></div></button>`;
-    };
-    let h = '<div class="slots">';
-    for (let i = 0; i < sys.buildings.length; i++) h += slotCard(i);
-    h += slotCard(-1) + '</div>';
-
-    if (this.slot != null) {
-      const i = this.slot;
-      const type = pendingType(sys, i);
+    const owner = getFaction(this.world, sys.owner);
+    const isCap = owner && owner.capital === sys.id;
+    let h = `<button class="btn big wide yellow" data-act="surface"><img class="icon s" src="${iconUrl('fit')}"> OPEN SURFACE</button>
+      <p class="muted" style="font-size:17px;margin:4px 0">Buildings ${buildingCount(sys)}/${maxBuildings(sys, isCap)}. Place buildings and roads on the surface (or pinch-zoom into the planet).</p>`;
+    sys.buildings.forEach((b, i) => {
+      if (!b) return;
       const L = pendingLevel(sys, i);
-      if (!type || (i === -1 && L === 0)) {
-        const opts = i === -1 ? ['station'] : GROUND;
-        h += '<div class="sect">CHOOSE A BUILDING</div>';
-        for (const b of opts) {
-          const cost = buildingCost(b, 1);
-          h += `<div class="opt-row"><img class="icon l" src="${iconUrl(b)}"><div class="grow"><div class="nm">${BUILDINGS[b].name}</div>
-            <div class="ds">${BUILDINGS[b].desc}<br><span class="green-t">${this.effect(b, 1, sys)}</span></div>
-            <div>${this.costHtml(cost)} <span class="muted">· ${fmtTime(this.rt(buildingTime(b, 1)))}</span></div></div>
-            <button class="btn small green" data-act="build" data-slot="${i}" data-b="${b}" ${canAfford(this.me, cost) ? '' : 'disabled'}>BUILD</button></div>`;
-        }
-      } else {
-        const next = L + 1;
-        h += `<div class="sect">${BUILDINGS[type].name.toUpperCase()} L${L}</div>`;
-        h += `<div class="opt-row"><img class="icon l" src="${iconUrl(type)}"><div class="grow"><div class="ds">${BUILDINGS[type].desc}</div>
-          <div class="ds">Now: <span class="green-t">${this.effect(type, L, sys)}</span></div>`;
-        if (next <= 8) {
-          const cost = buildingCost(type, next);
-          h += `<div class="ds">L${next}: <span class="c">${this.effect(type, next, sys)}</span></div>
-            <div>${this.costHtml(cost)} <span class="muted">· ${fmtTime(this.rt(buildingTime(type, next)))}</span></div></div>
-            <button class="btn small yellow" data-act="upgrade" data-slot="${i}" ${canAfford(this.me, cost) ? '' : 'disabled'}>UP L${next}</button></div>`;
-        } else {
-          h += '<div class="c h" style="font-size:8px;margin-top:4px">MAX LEVEL</div></div></div>';
-        }
-      }
-    }
+      const next = L + 1;
+      const cost = next <= MAX_LEVEL ? buildingCost(b.type, next) : null;
+      h += `<div class="opt-row"><img class="icon l" src="${iconUrl(b.type)}"><div class="grow"><div class="nm">${BUILDINGS[b.type].name} L${b.level}${L > b.level ? ' <span class="green-t">&gt; L' + L + '</span>' : ''}</div>
+        <div class="ds">${this.buildingYield(sys, i)}</div><div class="ds">${this.linkText(sys, i)}</div></div>
+        ${cost ? `<button class="btn tiny yellow" data-act="upgrade" data-slot="${i}" ${canAfford(this.me, cost) ? '' : 'disabled'}>UP L${next}<br><span style="font-size:7px">${fmt(cost.c)}c ${fmt(cost.m)}m</span></button>` : '<span class="c h" style="font-size:7px">MAX</span>'}</div>`;
+    });
+    const sL = pendingLevel(sys, -1);
+    const scost = sL < MAX_LEVEL ? buildingCost('station', sL + 1) : null;
+    h += `<div class="opt-row" style="border-color:#2f6f9a"><img class="icon l" src="${iconUrl('station')}" style="${sys.station ? '' : 'opacity:.4'}"><div class="grow">
+      <div class="nm">${sys.station ? 'Space Station L' + sys.station.level : 'Orbit: no station'}</div><div class="ds">${this.effect('station', Math.max(1, sL + 1), sys)}</div></div>
+      ${scost ? `<button class="btn tiny ${sL ? 'yellow' : 'green'}" data-act="${sL ? 'upgrade' : 'build'}" data-slot="-1" data-b="station" ${canAfford(this.me, scost) ? '' : 'disabled'}>${sL ? 'UP L' + (sL + 1) : 'BUILD'}<br><span style="font-size:7px">${fmt(scost.c)}c ${fmt(scost.m)}m</span></button>` : ''}</div>`;
     if (sys.bq.length) {
       h += '<div class="sect">CONSTRUCTION</div>';
       sys.bq.forEach((q, idx) => {
@@ -814,8 +991,6 @@ export class Hud {
           <span class="muted" ${idx === 0 ? 'data-left="b"' : ''}>${fmtTime(this.rt(q.time))}</span>
           <button class="btn tiny" data-act="cancel" data-q="b" data-i="${idx}">X</button></div>`;
       });
-    } else if (this.slot == null) {
-      h += '<p class="muted" style="font-size:13px">Tap a slot to build or upgrade.</p>';
     }
     return h;
   }
@@ -829,7 +1004,7 @@ export class Hud {
       const stats = u === 'marine' ? 'Invades and defends planets' : `ATK ${d.atk} · HP ${d.hp} · SPD ${d.speed}${d.cap ? ' · CAP ' + d.cap : ''}`;
       h += `<div class="opt-row"><img class="icon l" src="${iconUrl(u, this.me.color)}"><div class="grow"><div class="nm">${d.name}</div>
         <div class="ds">${stats}</div>
-        ${lock ? `<div class="red-t" style="font-size:13px">${lock}</div>` : `<div>${this.costHtml(d.cost)} <span class="muted">· ${fmtTime(this.rt(per))} each</span></div>`}</div>
+        ${lock ? `<div class="red-t" style="font-size:17px">${lock}</div>` : `<div>${this.costHtml(d.cost)} <span class="muted">· ${fmtTime(this.rt(per))} each</span></div>`}</div>
         ${lock ? '' : [1, 5, 10].map((n) => `<button class="btn tiny" data-act="train" data-u="${u}" data-n="${n}" ${canAfford(this.me, d.cost, n) ? '' : 'disabled'}>+${n}</button>`).join('')}</div>`;
     }
     if (sys.uq.length) {
@@ -850,9 +1025,9 @@ export class Hud {
     for (const t of SHIP_TYPES) if (sys.ships[t]) h += `<div class="chip"><img class="icon" src="${iconUrl(t, this.me.color)}"> ${fmt(sys.ships[t])} ${UNITS[t].name}</div>`;
     h += `<div class="chip"><img class="icon" src="${iconUrl('marine')}"> ${fmt(sys.troops)} Marines</div></div>`;
     const s = shipStrength(sys.ships);
-    h += `<p class="muted" style="font-size:13px">Fleet power ~${fmt(power(s.atk, s.hp))} · carries ${fleetCapacity(sys.ships)} marines</p>`;
+    h += `<p class="muted" style="font-size:17px">Fleet power ~${fmt(power(s.atk, s.hp))} · carries ${fleetCapacity(sys.ships)} marines</p>`;
     h += `<button class="btn big wide red" data-act="sendmode" ${n ? '' : 'disabled'}>SEND FLEET</button>`;
-    if (!n) h += '<p class="muted" style="font-size:13px">No ships here. Build some in the ARMY tab.</p>';
+    if (!n) h += '<p class="muted" style="font-size:17px">No ships here. Build some in the ARMY tab.</p>';
     return h;
   }
 }

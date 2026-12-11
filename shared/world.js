@@ -1,5 +1,6 @@
 // World model helpers shared by server, client and bots.
 import { generateGalaxy } from './galaxy.js';
+import { surface, yieldMult } from './surface.js';
 import {
   PLANET_TYPES, UNITS, SHIP_TYPES, START, FACTION_COLORS, DIFFICULTY,
   levelCurve, stationStats, defenseStats,
@@ -87,11 +88,11 @@ export function systemIncome(world, sys) {
   if (sys.owner == null) return { c: 0, m: 0 };
   const pt = PLANET_TYPES[sys.type];
   let c = 0.25, m = 0.1;
-  for (const b of sys.buildings) {
-    if (!b) continue;
-    if (b.type === 'town') c += 1.0 * levelCurve(b.level);
-    else if (b.type === 'factory') m += 0.7 * levelCurve(b.level);
-  }
+  sys.buildings.forEach((b, i) => {
+    if (!b) return;
+    if (b.type === 'town') c += 0.8 * levelCurve(b.level) * yieldMult(sys, i);
+    else if (b.type === 'factory') m += 0.55 * levelCurve(b.level) * yieldMult(sys, i);
+  });
   const f = getFaction(world, sys.owner);
   if (f && f.capital === sys.id) { c += 0.6; m += 0.4; }
   const diff = f && f.isBot ? DIFFICULTY[f.difficulty]?.income ?? 1 : 1;
@@ -282,9 +283,11 @@ export function settleStart(world, faction, sysId) {
   sys.troops = START.troops;
   sys.bq = [];
   sys.uq = [];
-  const slots = sys.buildings.length;
-  sys.buildings = new Array(Math.max(slots + 2, START.buildings.length + 1)).fill(null);
-  START.buildings.forEach((t, i) => { sys.buildings[i] = { type: t, level: 1 }; });
+  const sv = surface(sys);
+  const spots = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  sys.buildings = START.buildings.map((t, i) => ({ type: t, level: 1, x: sv.cx + spots[i][0], y: sv.cy + spots[i][1] }));
+  sys.roads = [];
+  sys.rev = (sys.rev || 0) + 1;
   sys.station = null;
   sys.stHp = 0;
   sys.defHp = 0;

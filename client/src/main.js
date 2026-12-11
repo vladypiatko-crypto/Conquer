@@ -1,6 +1,5 @@
 import '@fontsource/press-start-2p';
-import '@fontsource/pixelify-sans/400.css';
-import '@fontsource/pixelify-sans/700.css';
+import '@fontsource/vt323';
 import './style.css';
 import { Renderer } from './render/renderer.js';
 import { Hud } from './ui/hud.js';
@@ -80,12 +79,13 @@ const app = {
     ui.innerHTML = `<div class="screen"><div class="card px help">
       <h2>HOW TO PLAY</h2>
       <p><b>Settle</b> a homeworld. It comes with a Town, Factory, Shipyard and Barracks.</p>
-      <p><b>Grow</b>: Towns make credits, Factories make metal. Build in empty slots and upgrade.</p>
+      <p><b>Build cities</b>: pinch-zoom into your planet to reach its surface and place buildings on exact tiles. Towns make credits, Factories make metal.</p>
+      <p><b>Connect</b>: drag to draw roads. Buildings linked to your hub earn full income, 4+ linked towns make a CITY, ore boosts factories, coasts boost towns.</p>
       <p><b>Arm up</b>: Shipyards build warships, Barracks train marines, Transports carry them.</p>
       <p><b>Conquer</b>: send a fleet with marines at a system. Win in orbit, then land more marines than they have defenders.</p>
       <p><b>Defend</b> with Defense Grids and Space Stations. Ships and marines cost upkeep.</p>
       <p><b>Win</b> by holding 70% of all systems.</p>
-      <p><b>Controls</b>: drag to move, pinch to zoom, tap a system to open it.</p>
+      <p><b>Controls</b>: drag to move, pinch to zoom, tap a system to open it. Zoom all the way into a planet to land on it.</p>
       <button class="btn wide" data-back>BACK</button></div></div>`;
     ui.querySelector('[data-back]').onclick = () => { sfx.tap(); this.showTitle(); };
   },
@@ -181,8 +181,8 @@ const app = {
     ui.querySelector('[data-connect]').classList.add('hidden');
     box.innerHTML = '<div class="opt"><label>PICK A GALAXY</label></div>' + worlds.map((w) => `
       <div class="worldcard"><div class="row"><div class="grow"><b class="h" style="font-size:10px">${esc(w.name)}</b>
-        <div class="muted" style="font-size:13px">${esc(w.blurb)}</div>
-        <div style="font-size:13px">${w.humans} players · ${w.bots} CPUs · ${w.online} online · day ${Math.floor(w.time / 86400) + 1}${w.ended ? ' · <span class="c">season over</span>' : ''}</div></div>
+        <div class="muted" style="font-size:17px">${esc(w.blurb)}</div>
+        <div style="font-size:17px">${w.humans} players · ${w.bots} CPUs · ${w.online} online · day ${Math.floor(w.time / 86400) + 1}${w.ended ? ' · <span class="c">season over</span>' : ''}</div></div>
         <button class="btn green" data-world="${esc(w.key)}">JOIN</button></div></div>`).join('');
     box.onclick = async (e) => {
       const b = e.target.closest('[data-world]');

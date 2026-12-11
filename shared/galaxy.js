@@ -1,6 +1,7 @@
 // Procedural spiral galaxy: star systems + hyperlanes.
 import { makeRng } from './rng.js';
-import { PLANET_TYPES, SIZE_SLOTS } from './rules.js';
+import { PLANET_TYPES } from './rules.js';
+import { surface } from './surface.js';
 
 const SYL_A = ['ka', 've', 'lo', 'ra', 'ze', 'to', 'al', 'mi', 'qua', 'xe', 'ny', 'or', 'sa', 'ri', 'dra', 'ky', 'vo', 'pe', 'li', 'so', 'tha', 'be', 'go', 'ne', 'phi', 'cy', 'ar', 'ul', 'ae', 'zo', 'ix', 'ha'];
 const SYL_B = ['n', 'r', 's', 'x', 'th', 'l', 'm', 'k', 'v', 'z', '', '', '', ''];
@@ -113,7 +114,6 @@ export function generateGalaxy({ seed, count = 48 }) {
   const systems = pts.map((p, id) => {
     const type = pickWeighted(rng, PLANET_TYPES);
     const size = type === 'gas' ? 3 : 1 + Math.floor(rng() * 3);
-    const slots = SIZE_SLOTS[size];
     const sys = {
       id,
       name: makeName(rng, used),
@@ -124,7 +124,9 @@ export function generateGalaxy({ seed, count = 48 }) {
       seed: Math.floor(rng() * 1e9),
       ring: type === 'gas' ? rng() < 0.7 : rng() < 0.08,
       owner: null,
-      buildings: new Array(slots).fill(null),
+      buildings: [],
+      roads: [],
+      rev: 0,
       station: null,
       bq: [],
       uq: [],
@@ -139,7 +141,8 @@ export function generateGalaxy({ seed, count = 48 }) {
       if (rng() < 0.5) sys.ships.corvette = 1 + Math.floor(rng() * 3);
     }
     if (rng() < 0.15) {
-      sys.buildings[0] = { type: 'defense', level: 1 };
+      const sv = surface(sys);
+      sys.buildings[0] = { type: 'defense', level: 1, x: sv.cx + 1, y: sv.cy + 1 };
     }
     return sys;
   });

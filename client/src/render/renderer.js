@@ -3,6 +3,7 @@ import { line, circle, drawText, shade, BAYER4 } from './pixel.js';
 import { PlanetCache, FRAMES, baseRadius } from './planets.js';
 import { shipSprite, stationSprite } from './sprites.js';
 import { FX } from './fx.js';
+import { SurfaceView } from './surface.js';
 import { fleetPosition, getFaction, countShips, isShielded } from '../../../shared/world.js';
 import { SHIP_TYPES } from '../../../shared/rules.js';
 
@@ -93,6 +94,13 @@ export class Renderer {
     this.terr = document.createElement('canvas');
     this.mask = null;
     this.onTap = () => {};
+    this.view = 'galaxy';
+    this.surface = new SurfaceView(this);
+    this.onEnterSurface = () => {};
+    this.onExitSurface = () => {};
+    this.onSurfaceTap = () => {};
+    this.onRoad = () => {};
+    this.canEditSurface = () => false;
     this.resize();
     this.bindInput();
   }
@@ -169,51 +177,121 @@ export class Renderer {
   }
 
   // ---- input: drag to pan, pinch / wheel to zoom, tap to select ----
+  // Zooming in past the max on a planet dives down to its surface; pinching out comes back.
   bindInput() {
     const el = this.canvas;
     const pts = new Map();
-    let tapStart = null, pinch = null;
+    let tapStart = null, pinch = null, stroking = false, overZoom = 1, zoomAcc = 1, wheelAcc = 0;
+    const MAXZ = 1.2;
+    const strokeTo = (t) => {
+      const sv = this.surface;
+      const last = sv.lastStroke;
+      let x0 = last.x, y0 = last.y;
+      // Walk tile by tile (no diagonals) so roads always join up.
+      while (x0 !== t.x || y0 !== t.y) {
+        if (Math.abs(t.x - x0) >= Math.abs(t.y - y0)) x0 += Math.sign(t.x - x0); else y0 += Math.sign(t.y - y0);
+        const i = sv.tileIndex(x0, y0);
+        if (i >= 0 && !sv.stroke.includes(i)) sv.stroke.push(i);
+      }
+      sv.lastStroke = t;
+    };
+    const tryEnter = (cx, cy) => {
+      const w = this.cssToWorld(cx, cy);
+      let best = null, bd = Infinity;
+      for (const s of this.world.systems) {
+        const d = Math.hypot(s.x - w.x, s.y - w.y);
+        if (d < bd) { bd = d; best = s; }
+      }
+      if (best && bd * this.cam.zoom < this.planetRadius(best) + 30) {
+        wheelAcc = 0;
+        zoomAcc = 1;
+        this.onEnterSurface(best.id);
+      }
+    };
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture(e.pointerId);
       pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.camTarget = null;
-      if (pts.size === 1) tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
-      else { tapStart = null; pinch = null; }
+      if (pts.size === 1) {
+        tapStart = { x: e.clientX, y: e.clientY, t: performance.now() };
+        overZoom = 1;
+        zoomAcc = 1;
+        if (this.view === 'surface' && this.surface.tool === 'road' && this.canEditSurface()) {
+          const t = this.surface.cssToTile(e.clientX, e.clientY);
+          if (t) { stroking = true; this.surface.stroke = [t.i]; this.surface.lastStroke = t; }
+        }
+      } else {
+        tapStart = null;
+        pinch = null;
+        if (stroking) { stroking = false; this.surface.stroke = []; }
+      }
     });
     el.addEventListener('pointermove', (e) => {
       const prev = pts.get(e.pointerId);
       if (!prev) return;
       const cur = { x: e.clientX, y: e.clientY };
       if (pts.size === 1) {
-        this.cam.x -= (cur.x - prev.x) / this.P / this.cam.zoom;
-        this.cam.y -= (cur.y - prev.y) / this.P / this.cam.zoom;
         if (tapStart && Math.hypot(cur.x - tapStart.x, cur.y - tapStart.y) > 10) tapStart = null;
+        if (stroking) {
+          const t = this.surface.cssToTile(cur.x, cur.y);
+          if (t) strokeTo(t);
+        } else if (this.view === 'surface') {
+          this.surface.pan((cur.x - prev.x) / this.P, (cur.y - prev.y) / this.P);
+        } else {
+          this.cam.x -= (cur.x - prev.x) / this.P / this.cam.zoom;
+          this.cam.y -= (cur.y - prev.y) / this.P / this.cam.zoom;
+        }
       } else if (pts.size === 2) {
         pts.set(e.pointerId, cur);
         const [a, b] = [...pts.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
         const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
         if (pinch) {
-          const before = this.cssToWorld(mid.x, mid.y);
-          this.cam.zoom *= d / pinch.d;
-          this.clampCam();
-          const after = this.cssToWorld(mid.x, mid.y);
-          this.cam.x += before.x - after.x;
-          this.cam.y += before.y - after.y;
-          this.cam.x -= (mid.x - pinch.mid.x) / this.P / this.cam.zoom;
-          this.cam.y -= (mid.y - pinch.mid.y) / this.P / this.cam.zoom;
+          const f = d / pinch.d;
+          if (this.view === 'surface') {
+            zoomAcc *= f;
+            this.surface.pan((mid.x - pinch.mid.x) / this.P, (mid.y - pinch.mid.y) / this.P);
+            if (zoomAcc > 1.5) { if (this.surface.scale < 3) this.surface.scale++; zoomAcc = 1; }
+            else if (zoomAcc < 0.66) {
+              if (this.surface.scale > 1) this.surface.scale--;
+              else this.onExitSurface();
+              zoomAcc = 1;
+            }
+          } else {
+            if (this.cam.zoom >= MAXZ * 0.999 && f > 1) {
+              overZoom *= f;
+              if (overZoom > 1.5) { overZoom = 1; tryEnter(mid.x, mid.y); }
+            }
+            const before = this.cssToWorld(mid.x, mid.y);
+            this.cam.zoom *= f;
+            this.clampCam();
+            const after = this.cssToWorld(mid.x, mid.y);
+            this.cam.x += before.x - after.x;
+            this.cam.y += before.y - after.y;
+            this.cam.x -= (mid.x - pinch.mid.x) / this.P / this.cam.zoom;
+            this.cam.y -= (mid.y - pinch.mid.y) / this.P / this.cam.zoom;
+          }
         }
         pinch = { d, mid };
       }
       pts.set(e.pointerId, cur);
-      this.clampCam();
+      if (this.view === 'galaxy') this.clampCam();
     });
     const up = (e) => {
       if (!pts.has(e.pointerId)) return;
       pts.delete(e.pointerId);
       if (pts.size < 2) pinch = null;
+      if (stroking && pts.size === 0) {
+        stroking = false;
+        const tiles = this.surface.stroke.slice();
+        this.surface.stroke = [];
+        if (tiles.length) this.onRoad(tiles);
+        tapStart = null;
+        return;
+      }
       if (tapStart && pts.size === 0 && performance.now() - tapStart.t < 450) {
-        this.handleTap(e.clientX, e.clientY);
+        if (this.view === 'surface') this.onSurfaceTap(this.surface.cssToTile(e.clientX, e.clientY));
+        else this.handleTap(e.clientX, e.clientY);
       }
       if (pts.size === 0) tapStart = null;
     };
@@ -222,6 +300,16 @@ export class Renderer {
     el.addEventListener('wheel', (e) => {
       e.preventDefault();
       this.camTarget = null;
+      if (this.view === 'surface') {
+        wheelAcc += e.deltaY;
+        if (wheelAcc < -160) { wheelAcc = 0; if (this.surface.scale < 3) this.surface.scale++; }
+        else if (wheelAcc > 160) { wheelAcc = 0; if (this.surface.scale > 1) this.surface.scale--; else this.onExitSurface(); }
+        return;
+      }
+      if (this.cam.zoom >= MAXZ * 0.999 && e.deltaY < 0) {
+        wheelAcc -= e.deltaY;
+        if (wheelAcc > 300) tryEnter(e.clientX, e.clientY);
+      } else wheelAcc = 0;
       const before = this.cssToWorld(e.clientX, e.clientY);
       this.cam.zoom *= Math.pow(1.0015, -e.deltaY);
       this.clampCam();
@@ -229,6 +317,22 @@ export class Renderer {
       this.cam.x += before.x - after.x;
       this.cam.y += before.y - after.y;
     }, { passive: false });
+  }
+
+  enterSurface(sysId) {
+    this.view = 'surface';
+    this.surface.open(sysId);
+  }
+
+  exitSurface() {
+    const id = this.surface.sysId;
+    this.view = 'galaxy';
+    this.surface.sysId = null;
+    if (id != null) {
+      const s = this.world.systems[id];
+      this.cam.x = s.x; this.cam.y = s.y; this.cam.zoom = 1.0;
+      this.camTarget = { x: s.x, y: s.y, zoom: 0.45 };
+    }
   }
 
   handleTap(cx, cy) {
@@ -413,6 +517,11 @@ export class Renderer {
     this.shakeY = sh > 0.2 ? Math.round((Math.random() - 0.5) * sh * 2) : 0;
     this.planets.resetBudget(4);
 
+    if (this.view === 'surface' && this.surface.sys) {
+      this.drawBackground(ctx);
+      this.surface.draw(ctx, dt);
+      return;
+    }
     this.drawBackground(ctx);
     this.drawTerritory(ctx);
     this.drawLanes(ctx);

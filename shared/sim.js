@@ -11,8 +11,11 @@ function completeBuild(world, s, q) {
   const beforeSt = maxStHp(s), beforeDef = maxDefHp(s);
   if (q.slot === -1) {
     s.station = { level: q.level };
-  } else if (q.level === 1 || !s.buildings[q.slot]) {
-    s.buildings[q.slot] = { type: q.building, level: q.level };
+  } else if (q.level === 1) {
+    s.buildings[q.slot] = { type: q.building, level: 1, x: q.x, y: q.y };
+    s.rev = (s.rev || 0) + 1;
+  } else if (!s.buildings[q.slot]) {
+    return;
   } else {
     s.buildings[q.slot].level = q.level;
   }
@@ -100,6 +103,7 @@ export function step(world, realDt) {
     if (s.stHp < ms) s.stHp = Math.min(ms, s.stHp + ms * 0.005 * dt);
     const md = maxDefHp(s);
     if (s.defHp < md) s.defHp = Math.min(md, s.defHp + md * 0.005 * dt);
+    else if (s.defHp > md) s.defHp = md;
     if (s.owner == null) continue;
     const f = getFaction(world, s.owner);
     const inc = systemIncome(world, s);

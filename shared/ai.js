@@ -6,6 +6,7 @@ import {
   fleetPower, systemSpacePower, groundDefense, fleetCapacity, getFaction, isShielded, startOptions,
 } from './world.js';
 import { applyCommand, pendingLevel, unitLocked } from './commands.js';
+import { surface, frontierTiles, occupancy, isBuildable, tileBonus, buildingCount, maxBuildings } from './surface.js';
 
 function botStart(world, f) {
   const opts = startOptions(world).systems;
@@ -24,9 +25,25 @@ function isFrontier(world, s, fid) {
   return s.lanes.some((v) => world.systems[v].owner !== fid);
 }
 
+// Best free tile for a building: touching the network (so it connects) with terrain bonuses.
+function bestSpot(world, s, type) {
+  const sv = surface(s);
+  let cands = frontierTiles(s);
+  if (!cands.length) {
+    const occ = occupancy(s);
+    cands = [];
+    for (let i = 0; i < sv.tiles.length; i++) if (isBuildable(sv.tiles[i]) && !occ.has(i)) cands.push(i);
+  }
+  let best = null, bestScore = -Infinity;
+  for (const i of cands) {
+    const score = tileBonus(s, i, type) + worldRand(world) * 0.2;
+    if (score > bestScore) { bestScore = score; best = i; }
+  }
+  return best == null ? null : { x: best % sv.w, y: Math.floor(best / sv.w) };
+}
+
 function econ(world, f, s, ctx) {
   if (s.bq.length > (f.credits > 3000 ? 1 : 0)) return false;
-  const empty = s.buildings.findIndex((b, i) => !b && !s.bq.some((q) => q.slot === i));
   const types = s.buildings.filter(Boolean).map((b) => b.type);
   const towns = types.filter((t) => t === 'town').length;
   const factories = types.filter((t) => t === 'factory').length;
@@ -35,24 +52,25 @@ function econ(world, f, s, ctx) {
   if (s.id === f.capital && !s.station && pendingLevel(s, -1) === 0 && f.credits > 1100 && f.metal > 700) {
     if (tryCmd({ type: 'build', sys: s.id, building: 'station' })) return true;
   }
-  if (empty >= 0) {
+  if (buildingCount(s) < maxBuildings(s, s.id === f.capital)) {
     let pick;
     if (ctx.frontier.has(s.id) && defenseLevel(s) === 0 && ctx.mine.length >= 3 && s.size >= 2) pick = 'defense';
     else if (s.size >= 2 && ctx.shipyards < Math.ceil(ctx.mine.length / 4)) pick = 'shipyard';
     else if (ctx.barracks < Math.ceil(ctx.mine.length / 5)) pick = 'barracks';
     else pick = towns <= factories ? 'town' : 'factory';
-    if (tryCmd({ type: 'build', sys: s.id, slot: empty, building: pick })) {
+    const spot = bestSpot(world, s, pick);
+    if (spot && tryCmd({ type: 'build', sys: s.id, building: pick, x: spot.x, y: spot.y })) {
       if (pick === 'shipyard') ctx.shipyards++;
       if (pick === 'barracks') ctx.barracks++;
       return true;
     }
-    return false;
+    if (spot) return false;
   }
   // Upgrade the lowest building, economy first.
   const order = { town: 0, factory: 0, shipyard: 1, barracks: 2, defense: 1 };
   let bestSlot = -2, bestKey = Infinity;
   s.buildings.forEach((b, i) => {
-    if (!b || b.level >= MAX_LEVEL) return;
+    if (!b || b.level >= MAX_LEVEL || s.bq.some((q) => q.slot === i)) return;
     const key = b.level * 3 + (order[b.type] ?? 2);
     if (key < bestKey) { bestKey = key; bestSlot = i; }
   });
