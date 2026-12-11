@@ -1,0 +1,282 @@
+// World model helpers shared by server, client and bots.
+import { generateGalaxy } from './galaxy.js';
+import {
+  PLANET_TYPES, UNITS, SHIP_TYPES, START, FACTION_COLORS, DIFFICULTY,
+  levelCurve, stationStats, defenseStats,
+} from './rules.js';
+
+export const WORLD_VERSION = 1;
+
+export function createWorld({ name = 'Galaxy', seed = 1, size = 48, speed = 1, mode = 'solo' } = {}) {
+  const g = generateGalaxy({ seed, count: size });
+  const world = {
+    v: WORLD_VERSION,
+    name,
+    seed,
+    speed,
+    mode,
+    time: 0,
+    rng: seed >>> 0,
+    nextId: 1,
+    systems: g.systems,
+    lanes: g.lanes,
+    factions: [],
+    fleets: [],
+    events: [],
+    eventSeq: 0,
+    ended: null,
+  };
+  for (const s of world.systems) {
+    s.defHp = maxDefHp(s);
+    s.stHp = maxStHp(s);
+  }
+  return world;
+}
+
+export function addFaction(world, { name, isBot = false, userId = null, difficulty = 'normal', color = null }) {
+  const used = new Set(world.factions.filter((f) => f.alive || !f.started).map((f) => f.color));
+  const pick = color && !used.has(color) ? color : FACTION_COLORS.find((c) => !used.has(c)) || FACTION_COLORS[world.factions.length % FACTION_COLORS.length];
+  const f = {
+    id: world.nextId++,
+    name,
+    color: pick,
+    isBot,
+    userId,
+    difficulty,
+    credits: 0,
+    metal: 0,
+    capital: null,
+    started: false,
+    alive: false,
+    aiNext: 0,
+    stats: { conquered: 0, lost: 0, built: 0, battlesWon: 0, shipsLost: 0, shipsKilled: 0 },
+  };
+  world.factions.push(f);
+  return f;
+}
+
+export function getFaction(world, id) {
+  if (id == null) return null;
+  for (const f of world.factions) if (f.id === id) return f;
+  return null;
+}
+
+export function buildingLevel(sys, type) {
+  if (type === 'station') return sys.station ? sys.station.level : 0;
+  let best = 0;
+  for (const b of sys.buildings) if (b && b.type === type && b.level > best) best = b.level;
+  return best;
+}
+
+export function defenseLevel(sys) {
+  let sum = 0;
+  for (const b of sys.buildings) if (b && b.type === 'defense') sum += b.level;
+  return sum;
+}
+
+export function maxStHp(sys) {
+  return sys.station ? stationStats(sys.station.level).hp : 0;
+}
+
+export function maxDefHp(sys) {
+  const l = defenseLevel(sys);
+  return l > 0 ? defenseStats(l).hp : 0;
+}
+
+export function systemIncome(world, sys) {
+  if (sys.owner == null) return { c: 0, m: 0 };
+  const pt = PLANET_TYPES[sys.type];
+  let c = 0.25, m = 0.1;
+  for (const b of sys.buildings) {
+    if (!b) continue;
+    if (b.type === 'town') c += 1.0 * levelCurve(b.level);
+    else if (b.type === 'factory') m += 0.7 * levelCurve(b.level);
+  }
+  const f = getFaction(world, sys.owner);
+  if (f && f.capital === sys.id) { c += 0.6; m += 0.4; }
+  const diff = f && f.isBot ? DIFFICULTY[f.difficulty]?.income ?? 1 : 1;
+  return { c: c * pt.credits * diff, m: m * pt.metal * diff };
+}
+
+export function factionIncome(world, fid) {
+  let c = 0, m = 0;
+  for (const s of world.systems) {
+    if (s.owner !== fid) continue;
+    const i = systemIncome(world, s);
+    c += i.c;
+    m += i.m;
+  }
+  return { c, m };
+}
+
+export function ownedSystems(world, fid) {
+  return world.systems.filter((s) => s.owner === fid);
+}
+
+export function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+// Dijkstra along hyperlanes.
+export function lanePath(world, from, to) {
+  if (from === to) return [from];
+  const n = world.systems.length;
+  const d = new Float64Array(n).fill(Infinity);
+  const prev = new Int32Array(n).fill(-1);
+  const done = new Uint8Array(n);
+  d[from] = 0;
+  for (;;) {
+    let u = -1, best = Infinity;
+    for (let i = 0; i < n; i++) if (!done[i] && d[i] < best) { best = d[i]; u = i; }
+    if (u === -1) return null;
+    if (u === to) break;
+    done[u] = 1;
+    const su = world.systems[u];
+    for (const v of su.lanes) {
+      const nd = d[u] + dist(su, world.systems[v]);
+      if (nd < d[v]) { d[v] = nd; prev[v] = u; }
+    }
+  }
+  const path = [];
+  for (let c = to; c !== -1; c = prev[c]) path.push(c);
+  path.reverse();
+  return path[0] === from ? path : null;
+}
+
+// Hop distance from a set of sources to every system.
+export function hopDistances(world, sources) {
+  const n = world.systems.length;
+  const h = new Array(n).fill(Infinity);
+  const q = [];
+  for (const s of sources) { h[s] = 0; q.push(s); }
+  for (let i = 0; i < q.length; i++) {
+    const u = q[i];
+    for (const v of world.systems[u].lanes) {
+      if (h[v] === Infinity) { h[v] = h[u] + 1; q.push(v); }
+    }
+  }
+  return h;
+}
+
+export function pathLength(world, path) {
+  let L = 0;
+  for (let i = 0; i < path.length - 1; i++) L += dist(world.systems[path[i]], world.systems[path[i + 1]]);
+  return L;
+}
+
+export function countShips(ships) {
+  let n = 0;
+  for (const t of SHIP_TYPES) n += ships[t] || 0;
+  return n;
+}
+
+export function fleetSpeed(ships) {
+  let s = Infinity;
+  for (const t of SHIP_TYPES) if (ships[t] > 0) s = Math.min(s, UNITS[t].speed);
+  return s === Infinity ? 1 : s;
+}
+
+export function fleetCapacity(ships) {
+  let c = 0;
+  for (const t of SHIP_TYPES) c += (ships[t] || 0) * UNITS[t].cap;
+  return c;
+}
+
+export function shipStrength(ships) {
+  let atk = 0, hp = 0;
+  for (const t of SHIP_TYPES) {
+    const n = ships[t] || 0;
+    atk += n * UNITS[t].atk;
+    hp += n * UNITS[t].hp;
+  }
+  return { atk, hp };
+}
+
+// Single number for "how scary is this": Lanchester-ish sqrt(atk*hp).
+export function power(atk, hp) {
+  return Math.sqrt(Math.max(0, atk) * Math.max(0, hp));
+}
+
+export function fleetPower(ships) {
+  const s = shipStrength(ships);
+  return power(s.atk, s.hp);
+}
+
+export function systemSpacePower(sys) {
+  const s = shipStrength(sys.ships);
+  let atk = s.atk, hp = s.hp;
+  if (sys.station && sys.stHp > 0) { atk += stationStats(sys.station.level).atk; hp += sys.stHp; }
+  const dl = defenseLevel(sys);
+  if (dl > 0 && sys.defHp > 0) { atk += defenseStats(dl).atk; hp += sys.defHp; }
+  return power(atk, hp);
+}
+
+export function groundDefense(sys) {
+  const bl = buildingLevel(sys, 'barracks');
+  return sys.troops * (1 + 0.15 * bl) * PLANET_TYPES[sys.type].ground;
+}
+
+export function pushEvent(world, ev) {
+  ev.id = ++world.eventSeq;
+  ev.t = world.time;
+  world.events.push(ev);
+  if (world.events.length > 160) world.events.splice(0, world.events.length - 160);
+  return ev;
+}
+
+export function validStart(world, sysId) {
+  const sys = world.systems[sysId];
+  if (!sys || sys.owner != null || sys.size < 2) return false;
+  const owned = world.systems.filter((s) => s.owner != null).map((s) => s.id);
+  if (owned.length === 0) return true;
+  const h = hopDistances(world, owned);
+  return h[sysId] >= 3;
+}
+
+export function validStarts(world) {
+  const owned = world.systems.filter((s) => s.owner != null).map((s) => s.id);
+  const h = owned.length ? hopDistances(world, owned) : null;
+  return world.systems
+    .filter((s) => s.owner == null && s.size >= 2 && (!h || h[s.id] >= 3))
+    .map((s) => s.id);
+}
+
+export function settleStart(world, faction, sysId) {
+  const sys = world.systems[sysId];
+  sys.owner = faction.id;
+  sys.ships = { ...START.ships };
+  sys.troops = START.troops;
+  sys.bq = [];
+  sys.uq = [];
+  const slots = sys.buildings.length;
+  sys.buildings = new Array(Math.max(slots + 2, START.buildings.length + 1)).fill(null);
+  START.buildings.forEach((t, i) => { sys.buildings[i] = { type: t, level: 1 }; });
+  sys.station = null;
+  sys.stHp = 0;
+  sys.defHp = 0;
+  faction.capital = sysId;
+  faction.started = true;
+  faction.alive = true;
+  faction.credits = START.credits;
+  faction.metal = START.metal;
+  pushEvent(world, { type: 'start', sys: sysId, owner: faction.id });
+}
+
+// Where a fleet is right now, for rendering.
+export function fleetPosition(world, fleet) {
+  const a = world.systems[fleet.path[fleet.leg]];
+  const b = world.systems[fleet.path[Math.min(fleet.leg + 1, fleet.path.length - 1)]];
+  const L = dist(a, b) || 1;
+  const t = Math.min(1, fleet.dist / L);
+  return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, angle: Math.atan2(b.y - a.y, b.x - a.x) };
+}
+
+export function fleetEta(world, fleet) {
+  let remain = -fleet.dist;
+  for (let i = fleet.leg; i < fleet.path.length - 1; i++) remain += dist(world.systems[fleet.path[i]], world.systems[fleet.path[i + 1]]);
+  return Math.max(0, remain / fleet.speed);
+}
+
+export function canAfford(f, cost, count = 1) {
+  return f.credits >= cost.c * count && f.metal >= cost.m * count;
+}

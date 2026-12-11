@@ -1,0 +1,166 @@
+// Player/bot actions. Same validation runs on the server, offline, and for bots.
+import { BUILDINGS, UNITS, SHIP_TYPES, MAX_LEVEL, MAX_QUEUE, buildingCost, buildingTime } from './rules.js';
+import {
+  getFaction, buildingLevel, canAfford, validStart, settleStart, fleetCapacity, countShips, lanePath,
+} from './world.js';
+import { launchFleet } from './combat.js';
+
+const fail = (error) => ({ ok: false, error });
+const ok = (extra = {}) => ({ ok: true, ...extra });
+
+function ownSys(world, f, id) {
+  const sys = world.systems[id];
+  if (!sys) return null;
+  return sys.owner === f.id ? sys : null;
+}
+
+function pay(f, cost, count = 1) {
+  f.credits -= cost.c * count;
+  f.metal -= cost.m * count;
+}
+
+function refund(f, cost, frac) {
+  f.credits += cost.c * frac;
+  f.metal += cost.m * frac;
+}
+
+// Level the slot will have after everything already queued finishes.
+export function pendingLevel(sys, slot) {
+  let lvl = slot === -1 ? (sys.station ? sys.station.level : 0) : sys.buildings[slot] ? sys.buildings[slot].level : 0;
+  for (const q of sys.bq) if (q.slot === slot) lvl = Math.max(lvl, q.level);
+  return lvl;
+}
+
+export function pendingType(sys, slot) {
+  if (slot === -1) return 'station';
+  if (sys.buildings[slot]) return sys.buildings[slot].type;
+  const q = sys.bq.find((q) => q.slot === slot);
+  return q ? q.building : null;
+}
+
+export function unitSpeedBonus(sys, unit) {
+  if (unit === 'marine') return 1 + 0.25 * (buildingLevel(sys, 'barracks') - 1);
+  return 1 + 0.2 * (buildingLevel(sys, 'shipyard') - 1) + 0.15 * buildingLevel(sys, 'station');
+}
+
+export function unitLocked(sys, unit) {
+  const req = UNITS[unit].req;
+  for (const [b, lvl] of Object.entries(req)) {
+    if (buildingLevel(sys, b) < lvl) return `Needs ${BUILDINGS[b].name} L${lvl}`;
+  }
+  return null;
+}
+
+export function applyCommand(world, fid, cmd) {
+  const f = getFaction(world, fid);
+  if (!f) return fail('Unknown empire');
+  if (world.ended) return fail('This war is over');
+  if (!cmd || typeof cmd.type !== 'string') return fail('Bad command');
+
+  if (cmd.type === 'start') {
+    if (f.alive) return fail('You already have a homeworld');
+    if (!validStart(world, cmd.sys)) return fail('Too close to another empire');
+    settleStart(world, f, cmd.sys);
+    return ok();
+  }
+  if (!f.alive) return fail('Your empire has fallen');
+
+  switch (cmd.type) {
+    case 'build': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      const def = BUILDINGS[cmd.building];
+      if (!def) return fail('Unknown building');
+      const slot = def.orbital ? -1 : cmd.slot;
+      if (slot !== -1 && (!Number.isInteger(slot) || slot < 0 || slot >= sys.buildings.length)) return fail('Bad slot');
+      if (pendingType(sys, slot) !== null && !(slot === -1 && pendingLevel(sys, -1) === 0)) return fail('Slot is taken');
+      if (sys.bq.length >= MAX_QUEUE) return fail('Build queue full');
+      const cost = buildingCost(cmd.building, 1);
+      if (!canAfford(f, cost)) return fail('Not enough resources');
+      pay(f, cost);
+      const t = buildingTime(cmd.building, 1);
+      sys.bq.push({ building: cmd.building, slot, level: 1, time: t, total: t, cost });
+      return ok();
+    }
+    case 'upgrade': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      const slot = cmd.slot;
+      const type = pendingType(sys, slot);
+      if (!type || (slot === -1 && pendingLevel(sys, -1) === 0)) return fail('Nothing to upgrade');
+      const next = pendingLevel(sys, slot) + 1;
+      if (next > MAX_LEVEL) return fail('Max level');
+      if (sys.bq.length >= MAX_QUEUE) return fail('Build queue full');
+      const cost = buildingCost(type, next);
+      if (!canAfford(f, cost)) return fail('Not enough resources');
+      pay(f, cost);
+      const t = buildingTime(type, next);
+      sys.bq.push({ building: type, slot, level: next, time: t, total: t, cost });
+      return ok();
+    }
+    case 'train': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      const u = UNITS[cmd.unit];
+      if (!u) return fail('Unknown unit');
+      const count = Math.floor(cmd.count);
+      if (!(count >= 1 && count <= 100)) return fail('Bad amount');
+      const lock = unitLocked(sys, cmd.unit);
+      if (lock) return fail(lock);
+      if (sys.uq.length >= MAX_QUEUE) return fail('Training queue full');
+      if (!canAfford(f, u.cost, count)) return fail('Not enough resources');
+      pay(f, u.cost, count);
+      const per = u.time / unitSpeedBonus(sys, cmd.unit);
+      sys.uq.push({ unit: cmd.unit, count, done: 0, per, t: 0 });
+      return ok();
+    }
+    case 'send': {
+      const from = ownSys(world, f, cmd.from);
+      if (!from) return fail('Not your system');
+      const to = world.systems[cmd.to];
+      if (!to || to.id === from.id) return fail('Bad target');
+      const ships = {};
+      for (const t of SHIP_TYPES) {
+        const n = Math.floor((cmd.ships && cmd.ships[t]) || 0);
+        if (n < 0 || n > (from.ships[t] || 0)) return fail('Not enough ships');
+        if (n > 0) ships[t] = n;
+      }
+      if (countShips(ships) === 0) return fail('Pick some ships');
+      const troops = Math.floor(cmd.troops || 0);
+      if (troops < 0 || troops > from.troops) return fail('Not enough marines');
+      if (troops > fleetCapacity(ships)) return fail('Not enough room for marines');
+      if (!lanePath(world, from.id, to.id)) return fail('No route');
+      for (const [t, n] of Object.entries(ships)) {
+        from.ships[t] -= n;
+        if (from.ships[t] <= 0) delete from.ships[t];
+      }
+      from.troops -= troops;
+      const mode = to.owner === f.id ? 'move' : 'attack';
+      const fleet = launchFleet(world, f.id, from.id, to.id, ships, troops, mode);
+      return ok({ fleet: fleet.id });
+    }
+    case 'cancel': {
+      const sys = ownSys(world, f, cmd.sys);
+      if (!sys) return fail('Not your system');
+      if (cmd.queue === 'b') {
+        const item = sys.bq[cmd.index];
+        if (!item) return fail('Nothing there');
+        // Cancel this item and any later items that depend on the same slot.
+        const drop = sys.bq.filter((q, i) => i >= cmd.index && q.slot === item.slot);
+        for (const q of drop) refund(f, q.cost, 0.75);
+        sys.bq = sys.bq.filter((q) => !drop.includes(q));
+        return ok();
+      }
+      if (cmd.queue === 'u') {
+        const item = sys.uq[cmd.index];
+        if (!item) return fail('Nothing there');
+        refund(f, UNITS[item.unit].cost, 0.75 * (item.count - item.done));
+        sys.uq.splice(cmd.index, 1);
+        return ok();
+      }
+      return fail('Bad queue');
+    }
+    default:
+      return fail('Unknown command');
+  }
+}
