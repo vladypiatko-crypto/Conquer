@@ -22,6 +22,7 @@ import { renderPlanetStrip, FRAMES } from '../render/planets.js';
 import { sfx, vibrate, soundEnabled, setSound } from '../audio.js';
 import { esc, fmt, fmtTime, morph } from './util.js';
 import { HELP_HTML } from './help.js';
+import { careerEvent, careerGameEnd, joinedFriends, MEDALS } from '../game/career.js';
 
 const ARMY = ['fighter', 'corvette', 'transport', 'frigate', 'cruiser', 'dreadnought', 'marine'];
 const REL = {
@@ -64,6 +65,7 @@ export class Hud {
     renderer.onRoad = (tiles) => this.placeRoad(tiles);
     renderer.canEditSurface = () => this.surfSys()?.owner === this.myId && this.myId != null;
     source.onEvent((ev) => this.onEvent(ev));
+    if (source.kind === 'friends') setTimeout(() => this.career(joinedFriends()), 1500);
     if (source.onAway) source.onAway((a) => this.showAway(a));
     const fx = renderer.fx;
     fx.listeners = {};
@@ -804,7 +806,8 @@ export class Hud {
   showInvite() {
     const code = this.src.code;
     const web = /^https?:$/.test(location.protocol) && !/^(localhost|127\.)/.test(location.hostname);
-    const link = web ? `${location.origin}${location.pathname}?join=${code}` : '';
+    const site = web ? location.origin + location.pathname : (import.meta.env.VITE_WEB_URL || '');
+    const link = site ? `${site}?join=${code}` : '';
     this.inviteText = `Join my galaxy in Conquer the Universe! Open the game, tap PLAY WITH FRIENDS and enter code ${code}${link ? ' or open ' + link : ''}`;
     this.modal(`<h2><img class="icon" src="${iconUrl('friends')}"> INVITE FRIENDS</h2>
       <p>Your friends enter this code in <b>PLAY WITH FRIENDS</b>:</p>
@@ -886,7 +889,11 @@ export class Hud {
     const mine = a.events.filter((e) => e.att === me || e.def === me || e.owner === me || e.by === me || e.to === me || e.victims?.includes(me));
     const lines = [];
     let won = 0, lost = 0, defended = 0, built = 0;
+    const unlocked = [];
     for (const e of mine) {
+      const r = careerEvent(e, me);
+      if (r) unlocked.push(...r.medals.filter((m) => MEDALS[m]).map((m) => `<div class="y-t"><img class="icon s" src="${iconUrl('medal')}"> Medal: ${MEDALS[m][0]}</div>`));
+      if (r?.rankUp) unlocked.push(`<div class="y-t">Promoted to ${esc(r.rankUp)}!</div>`);
       if (e.type === 'battle') {
         if (e.att === this.myId && e.result === 'conquered') { won++; lines.push(`<div class="green-t">Conquered ${esc(this.sysName(e.sys))}</div>`); }
         else if (e.def === this.myId && e.result === 'conquered') { lost++; lines.push(`<div class="red-t">Lost ${esc(this.sysName(e.sys))} to ${esc(this.nameOf(e.att))}</div>`); }
@@ -902,7 +909,7 @@ export class Hud {
     this.modal(`<h2>WHILE YOU WERE AWAY${a.seconds ? ' (' + fmtTime(a.seconds) + ')' : ''}</h2>
       ${a.credits != null ? `<p><img class="icon s" src="${iconUrl('credits')}"> ${a.credits >= 0 ? '+' : ''}${fmt(a.credits)} credits &nbsp; <img class="icon s" src="${iconUrl('metal')}"> ${a.metal >= 0 ? '+' : ''}${fmt(a.metal)} metal</p>` : ''}
       <p>Conquered <b class="green-t">${won}</b> · Lost <b class="red-t">${lost}</b> · Defended <b>${defended}</b> · Built <b>${built}</b></p>
-      <div class="evlist">${lines.slice(-40).reverse().join('') || '<div class="muted">All quiet on the frontier.</div>'}</div>
+      <div class="evlist">${unlocked.join('')}${lines.slice(-40).reverse().join('') || '<div class="muted">All quiet on the frontier.</div>'}</div>
       <button class="btn wide" data-act="modal-close" style="margin-top:12px">BACK TO WAR</button>`);
   }
 
@@ -912,9 +919,22 @@ export class Hud {
     const win = team.includes(this.myId);
     if (win) sfx.victory(); else sfx.lost();
     const solo = this.src.kind === 'solo';
-    if (this.app.onGameEnd) this.app.onGameEnd({ win, world: w, myId: this.myId, kind: this.src.kind });
+    let xp = '';
+    if (this.me?.started) {
+      const r = careerGameEnd({
+        key: `${w.seed}:${Math.round(w.ended.t)}:${this.myId}`,
+        win, team: team.length, kind: this.src.kind, quick: this.src.slot === 'quick',
+        hard: win && w.factions.some((f) => f.isBot && f.difficulty === 'hard'),
+        share: systemShare(w, [this.myId]),
+      });
+      if (r) {
+        xp = `<p style="text-align:center" class="y-t">+${fmt(r.gain)} XP${r.rankUp ? ` · PROMOTED TO ${esc(r.rankUp)}!` : ''}</p>
+          ${r.medals.filter((m) => MEDALS[m]).map((m) => `<p style="text-align:center"><img class="icon" src="${iconUrl('medal')}"> <b class="y-t">${MEDALS[m][0]}</b> <span class="muted">${MEDALS[m][1]}</span></p>`).join('')}`;
+      }
+    }
     this.modal(`<h2 style="font-size:18px;text-align:center;color:${win ? '#ffd23f' : '#ff4d5e'}">${win ? 'VICTORY!' : 'DEFEAT'}</h2>
       <p style="text-align:center">${win ? (team.length > 1 ? `The ${esc(w.ended.name)} rules the galaxy together!` : 'The galaxy bows to you, commander.') : `${esc(w.ended.name)} conquered the galaxy.`}</p>
+      ${xp}
       ${this.src.kind === 'online' ? '<p class="muted" style="text-align:center">A new season starts in about 2 minutes.</p>' : ''}
       ${solo ? '<button class="btn wide yellow" data-act="newgame">NEW GAME</button>' : ''}
       <button class="btn wide" data-act="quit">BACK TO TITLE</button>
@@ -969,9 +989,26 @@ export class Hud {
     return p.x > -30 && p.y > -30 && p.x < this.r.W + 30 && p.y < this.r.H + 30;
   }
 
+  // XP and medal unlocks from playing.
+  career(r) {
+    if (!r) return;
+    for (const m of r.medals) {
+      if (!MEDALS[m]) continue;
+      this.toast(`MEDAL: ${MEDALS[m][0]}! ${MEDALS[m][1]}`, 'good');
+    }
+    if (r.rankUp) {
+      clearTimeout(this.promoT);
+      this.promoT = setTimeout(() => {
+        sfx.done();
+        this.banner('PROMOTED!', r.rankUp, '#ffd23f');
+      }, 2600);
+    }
+  }
+
   onEvent(ev) {
     const me = this.myId;
     const w = this.world;
+    if (me != null) this.career(careerEvent(ev, me));
     switch (ev.type) {
       case 'battle': {
         const sys = w.systems[ev.sys];

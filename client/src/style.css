@@ -54,7 +54,7 @@ img { image-rendering: pixelated; }
 .h { font-family: var(--head); text-transform: uppercase; }
 .muted { color: var(--muted); }
 .c { color: var(--yellow); } .m { color: #c9d3e6; }
-.red-t { color: var(--red); } .green-t { color: var(--green); } .blue-t { color: var(--blue); }
+.red-t { color: var(--red); } .green-t { color: var(--green); } .blue-t { color: var(--blue); } .y-t { color: var(--yellow, #ffd23f); }
 .icon { width: 20px; height: 20px; vertical-align: middle; image-rendering: pixelated; }
 .icon.s { width: 14px; height: 14px; }
 .icon.l { width: 30px; height: 30px; }
@@ -249,3 +249,28 @@ input.txt:focus { border-color: var(--blue); }
   background: #070a1a; border: 3px dashed var(--yellow); padding: 14px 6px; margin: 10px 0; user-select: text; -webkit-user-select: text;
 }
 input.txt.code { font-family: var(--head); font-size: 16px; letter-spacing: 4px; text-transform: uppercase; }
+
+/* ---------- career: rank card, medals ---------- */
+.rankcard {
+  display: flex; align-items: center; gap: 10px; width: min(320px, 86vw); margin: 0 auto 14px;
+  background: rgba(11, 16, 38, 0.86); border: 2px solid var(--edge); color: var(--text);
+  font: inherit; font-size: 17px; text-align: left; padding: 8px 10px; cursor: pointer;
+}
+.rankcard:active { transform: translateY(2px); }
+.rankcard.big { width: auto; margin: 0 0 10px; cursor: default; }
+.rankcard .icon { width: 30px; height: 30px; }
+.rankcard .rk { font-size: 10px; color: var(--yellow); letter-spacing: 1px; }
+.xpbar { height: 8px; background: #05060d; border: 2px solid var(--edge); margin: 5px 0 3px; }
+.xpbar i { display: block; height: 100%; background: linear-gradient(90deg, #c98a1c, var(--yellow)); }
+.medals { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.medal { display: flex; gap: 6px; align-items: center; font-size: 15px; line-height: 1; padding: 5px; border: 2px solid #1b244d; opacity: 0.38; filter: grayscale(1); }
+.medal b { font-family: var(--head); font-size: 7px; color: var(--yellow); }
+.medal.got { opacity: 1; filter: none; border-color: #6b5410; background: rgba(255, 210, 63, 0.06); }
+.ranks { font-size: 17px; column-count: 2; }
+@media (max-width: 360px) {
+  .res { padding: 3px 4px; gap: 3px; }
+  .res .icon { width: 16px; height: 16px; }
+  .res b { font-size: 9px; }
+  .res small { font-size: 14px; }
+  #topbar .btn { padding: 7px 7px; }
+}

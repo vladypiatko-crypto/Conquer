@@ -7,9 +7,12 @@ import { LocalSource } from './game/local.js';
 import { RemoteSource, defaultServerUrl, normalizeServerUrl, profile } from './game/remote.js';
 import { FriendSource, listRooms, forgetRoom, cleanCode } from './game/p2p.js';
 import { unlockAudio, sfx } from './audio.js';
-import { esc, fmtTime } from './ui/util.js';
+import { esc, fmt, fmtTime } from './ui/util.js';
 import { iconUrl } from './render/sprites.js';
 import { HELP_HTML } from './ui/help.js';
+import { loadCareer, rankOf, RANKS, MEDALS } from './game/career.js';
+import { App as NativeApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import { createWorld, addFaction, step, randomSeed, BOT_NAMES, SPEEDS, DIFFICULTY } from '../../shared/index.js';
 
 const canvas = document.getElementById('game');
@@ -49,9 +52,55 @@ const app = {
     renderer.onTap = () => {};
   },
 
+  // Phone back button / Escape: close whatever is on top, then step back a screen.
+  back() {
+    if (this.hud) {
+      if (!this.hud.back()) this.hud.showMenu();
+      return;
+    }
+    if (this.screen === 'title') {
+      if (Capacitor.isNativePlatform()) NativeApp.minimizeApp().catch(() => NativeApp.exitApp());
+      return;
+    }
+    sfx.tap();
+    if (this.screen === 'friends-create') return this.friendsScreen();
+    return this.showTitle();
+  },
+
+  rankHtml() {
+    const c = loadCareer();
+    const r = rankOf(c.xp);
+    const n = Object.keys(c.medals).filter((m) => MEDALS[m]).length;
+    return `<button class="rankcard px" data-go="career">
+      <img class="icon" src="${iconUrl('medal')}">
+      <div class="grow"><div class="rk h">${r.name}</div>
+        <div class="xpbar"><i style="width:${Math.round(r.progress * 100)}%"></i></div>
+        <div class="muted">${fmt(c.xp)} XP · ${n}/${Object.keys(MEDALS).length} medals</div></div></button>`;
+  },
+
+  careerScreen() {
+    this.screen = 'career';
+    const c = loadCareer();
+    const r = rankOf(c.xp);
+    ui.innerHTML = `<div class="screen"><div class="card px">
+      <h2><img class="icon" src="${iconUrl('medal')}"> YOUR CAREER</h2>
+      <div class="rankcard big"><div class="grow"><div class="rk h">${r.name}</div>
+        <div class="xpbar"><i style="width:${Math.round(r.progress * 100)}%"></i></div>
+        <div class="muted">${fmt(c.xp)} XP${r.next ? ` · ${fmt(r.next - c.xp)} to ${r.nextName}` : ' · MAX RANK'}</div></div></div>
+      <p>Wars won <b class="y-t">${c.wins}</b> · played <b>${c.games}</b> · worlds taken <b class="green-t">${fmt(c.conquests)}</b> · attacks held <b>${fmt(c.defended)}</b></p>
+      <div class="opt"><label>MEDALS</label><div class="medals">${Object.entries(MEDALS).map(([id, [name, how]]) => `
+        <div class="medal ${c.medals[id] ? 'got' : ''}"><img class="icon" src="${iconUrl('medal')}"><div><b>${name}</b><br><span class="muted">${how}</span></div></div>`).join('')}</div></div>
+      <div class="opt"><label>RANKS</label><div class="ranks">${RANKS.map(([name, at], i) => `
+        <div class="${i === r.index ? 'y-t' : i < r.index ? '' : 'muted'}">${i === r.index ? '▶ ' : ''}${name} <span class="muted">${fmt(at)} XP</span></div>`).join('')}</div></div>
+      <p class="foot">XP: +20 per world conquered, +150 when an empire surrenders to you, +600 for a win.</p>
+      <button class="btn wide" data-back>BACK</button></div></div>`;
+    ui.querySelector('[data-back]').onclick = () => { sfx.tap(); this.showTitle(); };
+  },
+
   showTitle() {
     if (this.hud) { this.hud.destroy(); this.hud = null; }
     if (this.source) { this.source.close(); this.source = null; }
+    this.screen = 'title';
     this.startDemo();
     const hasSave = LocalSource.hasSave('solo');
     const hasQuick = LocalSource.hasSave('quick');
@@ -85,6 +134,7 @@ const app = {
       else if (go === 'solo') this.newGameScreen();
       else if (go === 'online') this.onlineScreen();
       else if (go === 'help') this.helpScreen();
+      else if (go === 'career') this.careerScreen();
     });
   },
 
@@ -96,6 +146,7 @@ const app = {
   },
 
   helpScreen() {
+    this.screen = 'help';
     ui.innerHTML = `<div class="screen"><div class="card px help">
       <h2>HOW TO PLAY</h2>${HELP_HTML}
       <button class="btn wide" data-back>BACK</button></div></div>`;
@@ -106,6 +157,7 @@ const app = {
     if (this.hud) { this.hud.destroy(); this.hud = null; }
     if (this.source) { this.source.close(); this.source = null; }
     if (!this.demo) this.startDemo();
+    this.screen = 'custom';
     const opts = { size: 48, bots: 5, difficulty: 'normal', speed: 'fast', victory: 0.7, name: localStorage.getItem('conquer.name') || '' };
     const seg = (key, values) => `<div class="seg" data-key="${key}">${values.map(([v, label]) =>
       `<button class="btn ${String(opts[key]) === String(v) ? 'on' : ''}" data-v="${v}">${label}</button>`).join('')}</div>`;
@@ -149,6 +201,7 @@ const app = {
     if (this.hud) { this.hud.destroy(); this.hud = null; }
     if (this.source) { this.source.close(); this.source = null; }
     if (!this.demo) this.startDemo();
+    this.screen = 'friends';
     const rooms = listRooms();
     const name = localStorage.getItem('conquer.name') || '';
     ui.innerHTML = `<div class="screen"><div class="card px">
@@ -206,6 +259,7 @@ const app = {
   },
 
   friendsCreateScreen(name) {
+    this.screen = 'friends-create';
     const opts = { size: 40, bots: 3, difficulty: 'normal', speed: 'fast', victory: 0.7 };
     const seg = (key, values) => `<div class="seg" data-key="${key}">${values.map(([v, label]) =>
       `<button class="btn ${String(opts[key]) === String(v) ? 'on' : ''}" data-v="${v}">${label}</button>`).join('')}</div>`;
@@ -266,6 +320,7 @@ const app = {
   },
 
   onlineScreen(error = '') {
+    this.screen = 'online';
     const p = profile();
     ui.innerHTML = `<div class="screen"><div class="card px">
       <h2>PLAY ONLINE</h2>
@@ -325,6 +380,7 @@ const app = {
 
   // ---------- in game ----------
   run(src) {
+    this.screen = 'game';
     this.demo = null;
     if (this.hud) this.hud.destroy();
     this.source = src;
@@ -378,9 +434,18 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden && app.source && app.source.save) app.source.save();
 });
 window.addEventListener('pagehide', () => { if (app.source && app.source.save) app.source.save(); });
+if (Capacitor.isNativePlatform()) {
+  NativeApp.addListener('backButton', () => app.back());
+  NativeApp.addListener('appStateChange', ({ isActive }) => {
+    if (!isActive && app.source && app.source.save) app.source.save();
+  });
+}
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !app.hud) app.back();
+});
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js').catch(() => {});
 }
 
 window.__conquer = { app, renderer };
