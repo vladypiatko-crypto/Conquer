@@ -5,6 +5,7 @@ import {
   getFaction, defenseLevel, groundDefense, maxStHp, maxDefHp, pushEvent, lanePath,
   fleetSpeed, countShips, ownedSystems, hopDistances, isShielded,
 } from './world.js';
+import { allied, canAttack, markHostile } from './diplomacy.js';
 
 function shipGroups(ships) {
   const out = [];
@@ -151,6 +152,44 @@ export function checkElimination(world, fid) {
   }
 }
 
+function addShips(into, ships, frac = 1) {
+  for (const [k, v] of Object.entries(ships)) {
+    const n = Math.floor(v * frac);
+    if (n > 0) into[k] = (into[k] || 0) + n;
+  }
+}
+
+// Taking an empire's capital throws it into chaos. If it has already lost most of
+// its worlds, it gives up and everything it has left goes to the conqueror.
+function capitalFell(world, sys, oldId, newOwner) {
+  const of = getFaction(world, oldId);
+  const rest = ownedSystems(world, oldId);
+  if (!rest.length) return null;
+  const limit = Math.max(1, Math.floor((of.peak || 1) * 0.34));
+  if (rest.length <= limit) {
+    for (const s of rest) {
+      s.owner = newOwner;
+      s.troops = Math.ceil(s.troops * 0.5);
+      const kept = {};
+      addShips(kept, s.ships, 0.5);
+      s.ships = kept;
+      s.bq = [];
+      s.uq = [];
+    }
+    world.fleets = world.fleets.filter((fl) => fl.owner !== oldId);
+    of.capital = null;
+    return { type: 'capitulated', owner: oldId, by: newOwner, sys: sys.id, systems: rest.map((s) => s.id) };
+  }
+  for (const s of rest) {
+    for (const k of Object.keys(s.ships)) {
+      s.ships[k] -= Math.floor(s.ships[k] / 3);
+      if (s.ships[k] <= 0) delete s.ships[k];
+    }
+    s.troops -= Math.floor(s.troops / 3);
+  }
+  return { type: 'capital_lost', owner: oldId, by: newOwner, sys: sys.id };
+}
+
 function conquer(world, sys, newOwner, troops, ships) {
   const old = sys.owner;
   const nf = getFaction(world, newOwner);
@@ -170,18 +209,21 @@ function conquer(world, sys, newOwner, troops, ships) {
     if (nf.capital == null) nf.capital = sys.id;
     nf.alive = true;
   }
+  let fall = null;
   if (old != null) {
     const of = getFaction(world, old);
     if (of) {
       of.stats.lost++;
       if (of.capital === sys.id) {
+        fall = capitalFell(world, sys, old, newOwner);
         const rest = ownedSystems(world, old);
         rest.sort((a, b) => b.buildings.filter(Boolean).length - a.buildings.filter(Boolean).length);
         of.capital = rest.length ? rest[0].id : null;
       }
     }
   }
-  return old;
+  if (nf) nf.peak = Math.max(nf.peak || 0, ownedSystems(world, newOwner).length);
+  return fall;
 }
 
 // A fleet has reached its final system.
@@ -189,7 +231,7 @@ export function resolveArrival(world, fleet) {
   const sys = world.systems[fleet.target];
   const owner = fleet.owner;
   if (sys.owner === owner) {
-    for (const [k, v] of Object.entries(fleet.ships)) sys.ships[k] = (sys.ships[k] || 0) + v;
+    addShips(sys.ships, fleet.ships);
     sys.troops += fleet.troops;
     pushEvent(world, { type: 'arrive', sys: sys.id, owner, ships: fleet.ships, troops: fleet.troops });
     return;
@@ -201,6 +243,19 @@ export function resolveArrival(world, fleet) {
       launchFleet(world, owner, sys.id, home.id, fleet.ships, fleet.troops, 'return');
       return;
     }
+  }
+  if (fleet.mode === 'reinforce' && allied(world, owner, sys.owner)) {
+    // Ships and marines sent to an ally join its garrison.
+    addShips(sys.ships, fleet.ships);
+    sys.troops += fleet.troops;
+    pushEvent(world, { type: 'reinforce', sys: sys.id, owner, to: sys.owner, ships: fleet.ships, troops: fleet.troops });
+    return;
+  }
+  if (fleet.mode === 'reinforce' || !canAttack(world, owner, sys.owner)) {
+    // An alliance or treaty was signed (or broken) while the fleet was underway.
+    pushEvent(world, { type: 'calledoff', sys: sys.id, owner, def: sys.owner });
+    sendHome(world, fleet, sys.id);
+    return;
   }
 
   if (isShielded(world, sys.owner)) {
@@ -217,6 +272,7 @@ export function resolveArrival(world, fleet) {
   if (dl > 0 && sys.defHp > 0) defForce.defense = dl;
   const defTroops = sys.troops;
 
+  markHostile(world, owner, defender);
   const sp = fightSpace(world, fleet.ships, sys);
   const att = getFaction(world, owner);
   const def = getFaction(world, defender);
@@ -259,10 +315,16 @@ export function resolveArrival(world, fleet) {
       const gd = groundDefense(sys);
       if (troops > gd) {
         const remaining = Math.max(1, Math.round(troops - gd));
-        conquer(world, sys, owner, remaining, fleet.ships);
+        const fall = conquer(world, sys, owner, remaining, fleet.ships);
         ev.result = 'conquered';
         ev.troopsLeft = remaining;
         if (att) att.stats.battlesWon++;
+        if (fall) {
+          pushEvent(world, ev);
+          pushEvent(world, fall);
+          if (defender != null) checkElimination(world, defender);
+          return ev;
+        }
       } else {
         const mult = gd / Math.max(1, sys.troops);
         sys.troops = Math.max(0, Math.round(sys.troops - troops / mult));

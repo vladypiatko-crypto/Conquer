@@ -5,8 +5,11 @@ import { Renderer } from './render/renderer.js';
 import { Hud } from './ui/hud.js';
 import { LocalSource } from './game/local.js';
 import { RemoteSource, defaultServerUrl, normalizeServerUrl, profile } from './game/remote.js';
+import { FriendSource, listRooms, forgetRoom, cleanCode } from './game/p2p.js';
 import { unlockAudio, sfx } from './audio.js';
 import { esc, fmtTime } from './ui/util.js';
+import { iconUrl } from './render/sprites.js';
+import { HELP_HTML } from './ui/help.js';
 import { createWorld, addFaction, step, randomSeed, BOT_NAMES, SPEEDS, DIFFICULTY } from '../../shared/index.js';
 
 const canvas = document.getElementById('game');
@@ -50,17 +53,24 @@ const app = {
     if (this.hud) { this.hud.destroy(); this.hud = null; }
     if (this.source) { this.source.close(); this.source = null; }
     this.startDemo();
-    const hasSave = LocalSource.hasSave();
+    const hasSave = LocalSource.hasSave('solo');
+    const hasQuick = LocalSource.hasSave('quick');
     ui.innerHTML = `
       <div class="screen">
         <div class="logo"><div class="t1">CONQUER</div><div class="t2">THE UNIVERSE</div></div>
+        ${this.rankHtml ? this.rankHtml() : ''}
         <div class="menu">
-          ${hasSave ? '<button class="btn big yellow" data-go="continue">CONTINUE</button>' : ''}
-          <button class="btn big ${hasSave ? '' : 'yellow'}" data-go="solo">NEW SOLO GAME</button>
-          <button class="btn big" data-go="online">PLAY ONLINE</button>
+          ${hasSave ? '<button class="btn big yellow" data-go="continue">CONTINUE WAR</button>' : ''}
+          ${hasQuick ? '<button class="btn big yellow" data-go="resume-quick">RESUME MATCH</button>' : ''}
+          <button class="btn big ${hasSave || hasQuick ? '' : 'yellow'}" data-go="quick">QUICK MATCH</button>
+          <button class="btn big" data-go="friends"><img class="icon" src="${iconUrl('friends')}"> PLAY WITH FRIENDS</button>
+          <div class="row" style="gap:0">
+            <button class="btn grow" data-go="solo">CUSTOM GAME</button>
+            <button class="btn grow" data-go="online">SERVERS</button>
+          </div>
           <button class="btn" data-go="help">HOW TO PLAY</button>
         </div>
-        <div class="foot">Build towns, factories and fleets. Crush the CPUs or your friends.<br>The war keeps going while your phone is off.</div>
+        <div class="foot">Build cities, raise fleets, make alliances, then betray them.<br>The war keeps going while your phone is off.</div>
       </div>`;
     ui.querySelector('.screen').addEventListener('click', (e) => {
       const b = e.target.closest('[data-go]');
@@ -68,24 +78,26 @@ const app = {
       unlockAudio();
       sfx.tap();
       const go = b.dataset.go;
-      if (go === 'continue') this.continueSolo();
+      if (go === 'continue') this.continueSolo('solo');
+      else if (go === 'resume-quick') this.continueSolo('quick');
+      else if (go === 'quick') this.quickMatch();
+      else if (go === 'friends') this.friendsScreen();
       else if (go === 'solo') this.newGameScreen();
       else if (go === 'online') this.onlineScreen();
       else if (go === 'help') this.helpScreen();
     });
   },
 
+  // One tap into a short, fast war: small galaxy, blitz speed, first to 60%.
+  quickMatch() {
+    sfx.done();
+    const name = localStorage.getItem('conquer.name') || 'Commander';
+    this.run(LocalSource.create({ name, size: 30, bots: 4, difficulty: 'normal', speed: 'blitz', victory: 0.6, slot: 'quick' }));
+  },
+
   helpScreen() {
     ui.innerHTML = `<div class="screen"><div class="card px help">
-      <h2>HOW TO PLAY</h2>
-      <p><b>Settle</b> a homeworld. It comes with a Town, Factory, Shipyard and Barracks.</p>
-      <p><b>Build cities</b>: pinch-zoom into your planet to reach its surface and place buildings on exact tiles. Towns make credits, Factories make metal.</p>
-      <p><b>Connect</b>: drag to draw roads. Buildings linked to your hub earn full income, 4+ linked towns make a CITY, ore boosts factories, coasts boost towns.</p>
-      <p><b>Arm up</b>: Shipyards build warships, Barracks train marines, Transports carry them.</p>
-      <p><b>Conquer</b>: send a fleet with marines at a system. Win in orbit, then land more marines than they have defenders.</p>
-      <p><b>Defend</b> with Defense Grids and Space Stations. Ships and marines cost upkeep.</p>
-      <p><b>Win</b> by holding 70% of all systems.</p>
-      <p><b>Controls</b>: drag to move, pinch to zoom, tap a system to open it. Zoom all the way into a planet to land on it.</p>
+      <h2>HOW TO PLAY</h2>${HELP_HTML}
       <button class="btn wide" data-back>BACK</button></div></div>`;
     ui.querySelector('[data-back]').onclick = () => { sfx.tap(); this.showTitle(); };
   },
@@ -94,20 +106,21 @@ const app = {
     if (this.hud) { this.hud.destroy(); this.hud = null; }
     if (this.source) { this.source.close(); this.source = null; }
     if (!this.demo) this.startDemo();
-    const opts = { size: 48, bots: 5, difficulty: 'normal', speed: 'fast', name: localStorage.getItem('conquer.name') || '' };
+    const opts = { size: 48, bots: 5, difficulty: 'normal', speed: 'fast', victory: 0.7, name: localStorage.getItem('conquer.name') || '' };
     const seg = (key, values) => `<div class="seg" data-key="${key}">${values.map(([v, label]) =>
       `<button class="btn ${String(opts[key]) === String(v) ? 'on' : ''}" data-v="${v}">${label}</button>`).join('')}</div>`;
     ui.innerHTML = `<div class="screen"><div class="card px">
-      <h2>NEW SOLO GAME</h2>
+      <h2>CUSTOM GAME</h2>
       <div class="opt"><label>EMPIRE NAME</label><input class="txt" id="ng-name" maxlength="16" placeholder="Commander" value="${esc(opts.name)}"></div>
       <div class="opt"><label>GALAXY SIZE</label>${seg('size', [[30, 'SMALL'], [48, 'MEDIUM'], [72, 'LARGE']])}</div>
       <div class="opt"><label>CPU EMPIRES</label>${seg('bots', [[1, '1'], [2, '2'], [3, '3'], [5, '5'], [7, '7']])}</div>
       <div class="opt"><label>CPU SKILL</label>${seg('difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.name.toUpperCase()]))}</div>
       <div class="opt"><label>GAME SPEED</label>${seg('speed', Object.entries(SPEEDS).map(([k, d]) => [k, d.name.toUpperCase()]))}
         <div class="hint" id="ng-speed"></div></div>
+      <div class="opt"><label>WIN AT</label>${seg('victory', [[0.5, '50%'], [0.6, '60%'], [0.7, '70%'], [0.75, '75%']])}</div>
       <button class="btn big wide yellow" data-start>LAUNCH</button>
       <button class="btn wide" data-back>BACK</button>
-      ${LocalSource.hasSave() ? '<p class="foot">Starting a new game replaces your current solo save.</p>' : ''}
+      ${LocalSource.hasSave('solo') ? '<p class="foot">Starting a new game replaces your current saved war.</p>' : ''}
     </div></div>`;
     const hint = () => { ui.querySelector('#ng-speed').textContent = SPEEDS[opts.speed].desc; };
     hint();
@@ -116,7 +129,7 @@ const app = {
       if (!b) return;
       sfx.tap();
       const key = s.dataset.key;
-      opts[key] = key === 'size' || key === 'bots' ? Number(b.dataset.v) : b.dataset.v;
+      opts[key] = key === 'size' || key === 'bots' || key === 'victory' ? Number(b.dataset.v) : b.dataset.v;
       s.querySelectorAll('.btn').forEach((x) => x.classList.toggle('on', x === b));
       hint();
     }));
@@ -131,14 +144,123 @@ const app = {
     };
   },
 
-  continueSolo() {
+  // ---------- friends: phone-to-phone games ----------
+  friendsScreen(error = '', code = '') {
+    if (this.hud) { this.hud.destroy(); this.hud = null; }
+    if (this.source) { this.source.close(); this.source = null; }
+    if (!this.demo) this.startDemo();
+    const rooms = listRooms();
+    const name = localStorage.getItem('conquer.name') || '';
+    ui.innerHTML = `<div class="screen"><div class="card px">
+      <h2><img class="icon" src="${iconUrl('friends')}"> PLAY WITH FRIENDS</h2>
+      <div class="opt"><label>YOUR NAME</label><input class="txt" id="fr-name" maxlength="16" placeholder="Commander" value="${esc(name)}"></div>
+      <button class="btn big wide yellow" data-fr="create">CREATE A GAME</button>
+      <div class="opt"><label>JOIN WITH A CODE</label>
+        <div class="row"><input class="txt grow code" id="fr-code" maxlength="6" placeholder="ABC123" value="${esc(code)}" autocapitalize="characters" autocomplete="off" spellcheck="false">
+        <button class="btn green" data-fr="join">JOIN</button></div></div>
+      ${error ? `<p class="red-t">${esc(error)}</p>` : ''}
+      <div id="fr-busy" class="c hidden h" style="font-size:9px;text-align:center;margin:8px 0">CONNECTING...</div>
+      ${rooms.length ? `<div class="opt"><label>YOUR GAMES</label>${rooms.map((r) => `<div class="worldcard row" data-key="${esc(r.code)}">
+        <div class="grow"><b class="h" style="font-size:11px;letter-spacing:2px">${esc(r.code)}</b>
+        <div class="muted" style="font-size:17px">${esc(r.title || '')}${r.size ? ' · ' + r.size + ' worlds' : ''}</div></div>
+        <button class="btn small green" data-fr="open" data-code="${esc(r.code)}">OPEN</button>
+        <button class="btn tiny" data-fr="forget" data-code="${esc(r.code)}">X</button></div>`).join('')}</div>` : ''}
+      <button class="btn wide" data-fr="back">BACK</button>
+      <p class="foot">No server needed: phones connect directly, a free public matchmaker just introduces them. Whoever opens the game hosts it. If the host leaves, another player takes over.</p>
+    </div></div>`;
+    const busy = (on) => {
+      ui.querySelector('#fr-busy').classList.toggle('hidden', !on);
+      ui.querySelectorAll('[data-fr]').forEach((b) => { b.disabled = on; });
+    };
+    const myName = () => {
+      const n = ui.querySelector('#fr-name').value.trim().slice(0, 16) || 'Commander';
+      localStorage.setItem('conquer.name', n);
+      return n;
+    };
+    ui.querySelector('.card').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-fr]');
+      if (!b || b.disabled) return;
+      unlockAudio();
+      sfx.tap();
+      const what = b.dataset.fr;
+      if (what === 'back') return this.showTitle();
+      if (what === 'create') return this.friendsCreateScreen(myName());
+      if (what === 'forget') {
+        if (!confirm(`Forget game ${b.dataset.code}? Your copy of it is deleted from this phone.`)) return;
+        forgetRoom(b.dataset.code);
+        return this.friendsScreen();
+      }
+      const c = what === 'open' ? b.dataset.code : cleanCode(ui.querySelector('#fr-code').value);
+      if (c.length !== 6) return this.friendsScreen('Codes have 6 letters and numbers.', c);
+      const n = myName();
+      busy(true);
+      try {
+        const src = await FriendSource.open(c, n);
+        sfx.done();
+        this.run(src);
+      } catch (err) {
+        console.warn(err);
+        this.friendsScreen(err.message || 'Could not connect.', c);
+      }
+    });
+  },
+
+  friendsCreateScreen(name) {
+    const opts = { size: 40, bots: 3, difficulty: 'normal', speed: 'fast', victory: 0.7 };
+    const seg = (key, values) => `<div class="seg" data-key="${key}">${values.map(([v, label]) =>
+      `<button class="btn ${String(opts[key]) === String(v) ? 'on' : ''}" data-v="${v}">${label}</button>`).join('')}</div>`;
+    ui.innerHTML = `<div class="screen"><div class="card px">
+      <h2>NEW FRIEND GAME</h2>
+      <div class="opt"><label>GALAXY SIZE</label>${seg('size', [[30, 'SMALL'], [40, 'MEDIUM'], [60, 'LARGE']])}</div>
+      <div class="opt"><label>CPU EMPIRES</label>${seg('bots', [[0, '0'], [2, '2'], [3, '3'], [5, '5']])}</div>
+      <div class="opt"><label>CPU SKILL</label>${seg('difficulty', Object.entries(DIFFICULTY).map(([k, d]) => [k, d.name.toUpperCase()]))}</div>
+      <div class="opt"><label>GAME SPEED</label>${seg('speed', Object.entries(SPEEDS).map(([k, d]) => [k, d.name.toUpperCase()]))}</div>
+      <div class="opt"><label>WIN AT</label>${seg('victory', [[0.5, '50%'], [0.6, '60%'], [0.7, '70%'], [0.75, '75%']])}</div>
+      <div id="fr-busy" class="c hidden h" style="font-size:9px;text-align:center;margin:8px 0">OPENING YOUR GALAXY...</div>
+      <p id="fr-err" class="red-t hidden"></p>
+      <button class="btn big wide yellow" data-go>CREATE & INVITE</button>
+      <button class="btn wide" data-back>BACK</button>
+      <p class="foot">The galaxy lives on the phones in the game. Time only moves while someone has it open; it catches up when anyone comes back.</p>
+    </div></div>`;
+    ui.querySelectorAll('.seg').forEach((s) => s.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-v]');
+      if (!b) return;
+      sfx.tap();
+      const key = s.dataset.key;
+      opts[key] = ['size', 'bots', 'victory'].includes(key) ? Number(b.dataset.v) : b.dataset.v;
+      s.querySelectorAll('.btn').forEach((x) => x.classList.toggle('on', x === b));
+    }));
+    ui.querySelector('[data-back]').onclick = () => { sfx.tap(); this.friendsScreen(); };
+    const go = ui.querySelector('[data-go]');
+    go.onclick = async () => {
+      unlockAudio();
+      sfx.tap();
+      go.disabled = true;
+      ui.querySelector('#fr-busy').classList.remove('hidden');
+      try {
+        const src = await FriendSource.create({ ...opts, name });
+        sfx.done();
+        this.run(src);
+        this.hud.showInvite();
+      } catch (err) {
+        console.warn(err);
+        go.disabled = false;
+        ui.querySelector('#fr-busy').classList.add('hidden');
+        const box = ui.querySelector('#fr-err');
+        box.textContent = err.message || 'Could not reach the matchmaker. Check your internet.';
+        box.classList.remove('hidden');
+      }
+    };
+  },
+
+  continueSolo(slot = 'solo') {
     try {
-      const src = LocalSource.load();
+      const src = LocalSource.load(slot);
       if (src) return this.run(src);
     } catch (e) {
       console.error(e);
       alert('Your save could not be loaded. Starting fresh.');
-      LocalSource.clearSave();
+      LocalSource.clearSave(slot);
     }
     this.newGameScreen();
   },
@@ -253,14 +375,20 @@ function frame(now) {
 
 window.addEventListener('resize', () => renderer.resize());
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && app.source && app.source.kind === 'solo') app.source.save();
+  if (document.hidden && app.source && app.source.save) app.source.save();
 });
-window.addEventListener('pagehide', () => { if (app.source && app.source.kind === 'solo') app.source.save(); });
+window.addEventListener('pagehide', () => { if (app.source && app.source.save) app.source.save(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
 
 window.__conquer = { app, renderer };
-app.showTitle();
+const joinCode = cleanCode(new URLSearchParams(location.search).get('join'));
+if (joinCode.length === 6) {
+  history.replaceState(null, '', location.pathname);
+  app.friendsScreen('', joinCode);
+} else {
+  app.showTitle();
+}
 requestAnimationFrame(frame);

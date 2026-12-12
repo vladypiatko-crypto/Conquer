@@ -2,9 +2,12 @@
 import { BUILDINGS, UNITS, SHIP_TYPES, MAX_LEVEL, MAX_QUEUE, START, buildingCost, buildingTime } from './rules.js';
 import {
   getFaction, buildingLevel, canAfford, validStart, settleStart, fleetCapacity, countShips, lanePath,
-  startOptions, isShielded,
+  startOptions, isShielded, SHIELD_TIME,
 } from './world.js';
 import { launchFleet } from './combat.js';
+import {
+  allied, peaceBetween, markHostile, propose, respond, betray, gift, chat, cleanChat, allianceOf,
+} from './diplomacy.js';
 import {
   surface, canPlace, freeSlot, buildingCount, maxBuildings, occupancy, isBuildable, tileIndex, ROAD_COST,
 } from './surface.js';
@@ -58,8 +61,15 @@ export function unitLocked(sys, unit) {
 export function applyCommand(world, fid, cmd) {
   const f = getFaction(world, fid);
   if (!f) return fail('Unknown empire');
-  if (world.ended) return fail('This war is over');
   if (!cmd || typeof cmd.type !== 'string') return fail('Bad command');
+  if (cmd.type === 'chat') {
+    const text = cleanChat(cmd.text);
+    if (!text) return fail('Say something');
+    const team = cmd.ch === 'team' && allianceOf(world, f.id);
+    chat(world, f.id, text, team ? 'team' : 'all');
+    return ok();
+  }
+  if (world.ended) return fail('This war is over');
 
   if (cmd.type === 'start') {
     if (f.alive) return fail('You already have a homeworld');
@@ -83,6 +93,11 @@ export function applyCommand(world, fid, cmd) {
     bot.alive = false;
     bot.started = true;
     bot.retired = true;
+    // The new commander inherits the CPU's alliance seat.
+    const al = allianceOf(world, bot.id);
+    if (al) al.members = al.members.map((m) => (m === bot.id ? f.id : m));
+    const d = world.diplo;
+    if (d) d.offers = d.offers.filter((o) => o.from !== bot.id && o.to !== bot.id);
     return ok();
   }
   if (!f.alive) return fail('Your empire has fallen');
@@ -162,13 +177,18 @@ export function applyCommand(world, fid, cmd) {
       if (troops < 0 || troops > from.troops) return fail('Not enough marines');
       if (troops > fleetCapacity(ships)) return fail('Not enough room for marines');
       if (!lanePath(world, from.id, to.id)) return fail('No route');
-      if (to.owner !== f.id && isShielded(world, to.owner)) return fail('That empire is under a newcomer shield');
+      const friend = allied(world, f.id, to.owner);
+      if (to.owner !== f.id && !friend) {
+        if (peaceBetween(world, f.id, to.owner)) return fail(`You have a peace treaty with ${getFaction(world, to.owner).name}`);
+        if (isShielded(world, to.owner)) return fail('That empire is under a newcomer shield');
+      }
       for (const [t, n] of Object.entries(ships)) {
         from.ships[t] -= n;
         if (from.ships[t] <= 0) delete from.ships[t];
       }
       from.troops -= troops;
-      const mode = to.owner === f.id ? 'move' : 'attack';
+      const mode = to.owner === f.id ? 'move' : friend ? 'reinforce' : 'attack';
+      if (mode === 'attack') markHostile(world, f.id, to.owner);
       const fleet = launchFleet(world, f.id, from.id, to.id, ships, troops, mode);
       return ok({ fleet: fleet.id });
     }
@@ -226,6 +246,16 @@ export function applyCommand(world, fid, cmd) {
       }
       return fail('Bad queue');
     }
+    case 'propose':
+      if (cmd.kind !== 'alliance' && cmd.kind !== 'peace') return fail('Unknown offer');
+      return propose(world, f.id, cmd.to, cmd.kind);
+    case 'respond':
+      return respond(world, f.id, cmd.offer, !!cmd.accept);
+    case 'betray':
+      if (!allianceOf(world, f.id)) return fail('You are not in an alliance');
+      return betray(world, f.id);
+    case 'gift':
+      return gift(world, f.id, cmd.to, cmd.c, cmd.m);
     default:
       return fail('Unknown command');
   }

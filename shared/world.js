@@ -2,13 +2,13 @@
 import { generateGalaxy } from './galaxy.js';
 import { surface, yieldMult } from './surface.js';
 import {
-  PLANET_TYPES, UNITS, SHIP_TYPES, START, FACTION_COLORS, DIFFICULTY,
+  PLANET_TYPES, UNITS, SHIP_TYPES, START, FACTION_COLORS, DIFFICULTY, VICTORY_SHARE,
   levelCurve, stationStats, defenseStats,
 } from './rules.js';
 
 export const WORLD_VERSION = 1;
 
-export function createWorld({ name = 'Galaxy', seed = 1, size = 48, speed = 1, mode = 'solo' } = {}) {
+export function createWorld({ name = 'Galaxy', seed = 1, size = 48, speed = 1, mode = 'solo', victory = VICTORY_SHARE } = {}) {
   const g = generateGalaxy({ seed, count: size });
   const world = {
     v: WORLD_VERSION,
@@ -26,6 +26,8 @@ export function createWorld({ name = 'Galaxy', seed = 1, size = 48, speed = 1, m
     events: [],
     eventSeq: 0,
     ended: null,
+    victory,
+    diplo: { alliances: [], peace: [], offers: [], hostile: {}, chat: [], seq: 0 },
   };
   for (const s of world.systems) {
     s.defHp = maxDefHp(s);
@@ -224,6 +226,25 @@ export function systemSpacePower(sys) {
   return power(atk, hp);
 }
 
+// Marines grow on their own (like a population) up to a cap that towns raise.
+export function popCap(sys) {
+  let cap = 12;
+  for (const b of sys.buildings) {
+    if (!b) continue;
+    if (b.type === 'town') cap += 6 * levelCurve(b.level);
+    else if (b.type === 'barracks') cap += 10 * b.level;
+  }
+  return Math.round(cap * (0.8 + 0.2 * sys.size));
+}
+
+// Marines per game-second, fastest when far below the cap.
+export function popGrowth(sys) {
+  const cap = popCap(sys);
+  if (sys.troops >= cap) return 0;
+  const bl = buildingLevel(sys, 'barracks');
+  return (0.02 + 0.025 * bl) * (0.5 + (1 - sys.troops / cap));
+}
+
 export function groundDefense(sys) {
   const bl = buildingLevel(sys, 'barracks');
   return sys.troops * (1 + 0.15 * bl) * PLANET_TYPES[sys.type].ground;
@@ -294,6 +315,7 @@ export function settleStart(world, faction, sysId) {
   faction.capital = sysId;
   faction.started = true;
   faction.alive = true;
+  faction.peak = Math.max(faction.peak || 0, 1);
   faction.credits = START.credits;
   faction.metal = START.metal;
   faction.shieldUntil = world.time + SHIELD_TIME;

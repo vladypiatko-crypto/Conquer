@@ -15,6 +15,7 @@ export class FX {
     this.texts = [];
     this.flashes = [];
     this.scenes = [];
+    this.beams = [];
     this.shakeAmt = 0;
     this.ownerOverride = new Map();
     this.listeners = {};
@@ -60,6 +61,16 @@ export class FX {
     this.flashes.push({ wx, wy, radius, life: 0.25, max: 0.25 });
   }
 
+  beam(ax, ay, bx, by, color, life = 0.45) {
+    this.beams.push({ ax, ay, bx, by, color, life, max: life });
+  }
+
+  // An empire surrenders: its worlds flip one after another, rippling out from the fallen capital.
+  playCapitulation(ev, world) {
+    if (this.scenes.some((s) => s.ev.id === ev.id)) return;
+    this.scenes.push(new CapitulationScene(this, ev, world));
+  }
+
   playBattle(ev, world, myId) {
     if (this.scenes.some((s) => s.ev.id === ev.id)) return;
     const scene = new BattleScene(this, ev, world, myId);
@@ -88,6 +99,8 @@ export class FX {
     this.texts = this.texts.filter((t) => t.life > 0);
     for (const f of this.flashes) f.life -= dt;
     this.flashes = this.flashes.filter((f) => f.life > 0);
+    for (const b of this.beams) b.life -= dt;
+    this.beams = this.beams.filter((b) => b.life > 0);
     for (const s of this.scenes) s.update(dt);
     this.scenes = this.scenes.filter((s) => !s.done);
   }
@@ -95,6 +108,11 @@ export class FX {
   draw(ctx) {
     const r = this.r;
     for (const s of this.scenes) s.draw(ctx);
+    for (const b of this.beams) {
+      const a = r.toScreen(b.ax, b.ay), c = r.toScreen(b.bx, b.by);
+      const k = b.life / b.max;
+      line(ctx, a.x, a.y, c.x, c.y, k > 0.5 ? '#ffffff' : b.color, k > 0.4 ? 2 : 1);
+    }
     for (const l of this.lasers) {
       const p = r.toScreen(l.wx, l.wy);
       line(ctx, p.x + l.x1, p.y + l.y1, p.x + l.x2, p.y + l.y2, l.color);
@@ -131,6 +149,55 @@ export class FX {
       drawText(ctx, t.text, p.x, p.y + t.oy, t.color, t.scale, 'center');
     }
   }
+}
+
+class CapitulationScene {
+  constructor(fx, ev, world) {
+    this.fx = fx;
+    this.ev = ev;
+    this.t = 0;
+    this.done = false;
+    const cap = world.systems[ev.sys];
+    this.cap = cap;
+    this.color = fx.r.colorOf(ev.by);
+    // Wait for the capital's own battle to finish before the dominoes fall.
+    const battle = fx.scenes.find((s) => s.ev && s.ev.type === 'battle' && s.ev.sys === ev.sys && !s.flipped);
+    const start = battle ? 3.6 : 0.4;
+    this.items = ev.systems.map((id) => {
+      const s = world.systems[id];
+      return { id, wx: s.x, wy: s.y, at: start + Math.hypot(s.x - cap.x, s.y - cap.y) / 240, done: false };
+    }).sort((a, b) => a.at - b.at);
+    this.started = false;
+    this.startAt = start - 0.2;
+    for (const it of this.items) fx.ownerOverride.set(it.id, ev.owner);
+  }
+
+  update(dt) {
+    const fx = this.fx;
+    this.t += dt;
+    if (!this.started && this.t >= this.startAt) {
+      this.started = true;
+      fx.ring(this.cap.x, this.cap.y, this.color, 160, 120, 2);
+      fx.ring(this.cap.x, this.cap.y, '#ffffff', 110, 90, 1);
+      fx.shake(7);
+      fx.emit('capitulation', this.ev);
+    }
+    for (const it of this.items) {
+      if (it.done || this.t < it.at) continue;
+      it.done = true;
+      fx.ownerOverride.delete(it.id);
+      fx.beam(this.cap.x, this.cap.y, it.wx, it.wy, this.color);
+      fx.flash(it.wx, it.wy, 7);
+      fx.ring(it.wx, it.wy, this.color, 34, 60, 2);
+      fx.burst(it.wx, it.wy, [this.color, '#ffffff', '#ffd23f'], 26, 45);
+      fx.text(it.wx, it.wy, 'SURRENDERED', this.color, 1, 1.6, -16);
+      fx.shake(2.5);
+      fx.emit('capflip', it.id);
+    }
+    if (this.items.every((i) => i.done)) this.done = true;
+  }
+
+  draw() {}
 }
 
 // Picks up to `cap` sprites that stand in for a big fleet.

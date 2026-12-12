@@ -27,3 +27,39 @@ export function el(html) {
   t.innerHTML = html.trim();
   return t.content.firstElementChild;
 }
+
+// Make `target`'s contents match `html` by patching the nodes already there instead of
+// rebuilding them. Scroll positions, focused inputs and fingers mid-scroll all survive.
+export function morph(target, html) {
+  const t = document.createElement('template');
+  t.innerHTML = html;
+  patchChildren(target, t.content);
+}
+
+function sameKind(o, n) {
+  if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return false;
+  return o.nodeType !== 1 || o.getAttribute('data-key') === n.getAttribute('data-key');
+}
+
+function patchChildren(oldParent, newParent) {
+  const oldKids = [...oldParent.childNodes];
+  const newKids = [...newParent.childNodes];
+  for (let i = 0; i < newKids.length; i++) {
+    const o = oldKids[i], n = newKids[i];
+    if (!o) { oldParent.appendChild(n); continue; }
+    if (!sameKind(o, n)) { oldParent.replaceChild(n, o); continue; }
+    if (o.nodeType !== 1) {
+      if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue;
+      continue;
+    }
+    for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
+    for (const a of n.attributes) if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
+    if (o.nodeName === 'INPUT' || o.nodeName === 'TEXTAREA') {
+      if (document.activeElement !== o && n.hasAttribute('value') && o.value !== n.getAttribute('value')) o.value = n.getAttribute('value');
+      continue;
+    }
+    if (o.nodeName === 'CANVAS') continue;
+    patchChildren(o, n);
+  }
+  for (let i = newKids.length; i < oldKids.length; i++) oldKids[i].remove();
+}

@@ -4,12 +4,14 @@ import {
   createWorld, addFaction, step, catchUp, applyCommand, randomSeed, BOT_NAMES, SPEEDS,
 } from '../../../shared/index.js';
 
-const KEY = 'conquer.solo.v2';
+const KEYS = { solo: 'conquer.solo.v2', quick: 'conquer.quick.v1' };
 const STEP = 0.25;
 
 export class LocalSource {
-  constructor(world, myId) {
+  constructor(world, myId, slot = 'solo') {
     this.kind = 'solo';
+    this.slot = slot;
+    this.key = KEYS[slot] || KEYS.solo;
     this.world = world;
     this.myId = myId;
     this.listeners = [];
@@ -21,30 +23,30 @@ export class LocalSource {
     this.pendingAway = null;
   }
 
-  static create({ name = 'You', size = 48, bots = 5, difficulty = 'normal', speed = 'fast' }) {
-    const world = createWorld({ name: 'Solo', seed: randomSeed(), size, speed: SPEEDS[speed].mult, mode: 'solo' });
-    world.settings = { size, bots, difficulty, speed };
+  static create({ name = 'You', size = 48, bots = 5, difficulty = 'normal', speed = 'fast', victory = 0.7, slot = 'solo' }) {
+    const world = createWorld({ name: 'Solo', seed: randomSeed(), size, speed: SPEEDS[speed].mult, mode: 'solo', victory });
+    world.settings = { size, bots, difficulty, speed, victory, slot };
     const me = addFaction(world, { name, isBot: false, color: '#3fa9ff' });
     const names = BOT_NAMES.slice().sort(() => Math.random() - 0.5);
     for (let i = 0; i < bots; i++) addFaction(world, { name: names[i], isBot: true, difficulty });
     // Let the CPUs pick homeworlds first so the player sees the board.
     step(world, 0.01);
-    const src = new LocalSource(world, me.id);
+    const src = new LocalSource(world, me.id, slot);
     src.save();
     return src;
   }
 
-  static hasSave() {
-    try { return !!localStorage.getItem(KEY); } catch { return false; }
+  static hasSave(slot = 'solo') {
+    try { return !!localStorage.getItem(KEYS[slot]); } catch { return false; }
   }
 
-  static clearSave() { localStorage.removeItem(KEY); }
+  static clearSave(slot = 'solo') { localStorage.removeItem(KEYS[slot]); }
 
-  static load() {
-    const raw = localStorage.getItem(KEY);
+  static load(slot = 'solo') {
+    const raw = localStorage.getItem(KEYS[slot]);
     if (!raw) return null;
     const data = JSON.parse(raw);
-    const src = new LocalSource(data.world, data.myId);
+    const src = new LocalSource(data.world, data.myId, slot);
     const away = (Date.now() - data.savedAt) / 1000;
     if (away > 2) src.fastForward(away);
     return src;
@@ -52,7 +54,7 @@ export class LocalSource {
 
   save() {
     try {
-      localStorage.setItem(KEY, JSON.stringify({ world: this.world, myId: this.myId, savedAt: Date.now() }));
+      localStorage.setItem(this.key, JSON.stringify({ world: this.world, myId: this.myId, savedAt: Date.now() }));
     } catch (e) {
       console.warn('save failed', e);
     }

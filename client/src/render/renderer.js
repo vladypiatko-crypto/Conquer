@@ -6,6 +6,7 @@ import { FX } from './fx.js';
 import { SurfaceView } from './surface.js';
 import { fleetPosition, getFaction, countShips, isShielded } from '../../../shared/world.js';
 import { SHIP_TYPES } from '../../../shared/rules.js';
+import { allied } from '../../../shared/diplomacy.js';
 
 const LANE = '#1f2742';
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.4, 2, 2.6];
@@ -437,6 +438,14 @@ export class Renderer {
         ctx.fillRect(cx - 2, cy, 1, 1); ctx.fillRect(cx, cy - 1, 1, 2); ctx.fillRect(cx + 2, cy, 1, 1);
       }
       if (isShielded(this.world, owner)) circle(ctx, p.x, p.y, r + 5, '#7fd3ff', 1 + (Math.floor(this.time * 4) % 2));
+      if (this.myId != null && allied(this.world, this.myId, owner)) {
+        // Little green plus: a friend's world.
+        const ax = Math.round(p.x) - r - 4, ay = Math.round(p.y) - r - 4;
+        ctx.fillStyle = '#05060d';
+        ctx.fillRect(ax - 2, ay - 1, 5, 3); ctx.fillRect(ax - 1, ay - 2, 3, 5);
+        ctx.fillStyle = '#52e36a';
+        ctx.fillRect(ax - 1, ay, 3, 1); ctx.fillRect(ax, ay - 1, 1, 3);
+      }
       if (s.station) {
         const a = this.time * 0.6 + s.id;
         const st = stationSprite(col);

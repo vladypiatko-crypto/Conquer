@@ -10,14 +10,24 @@ import {
 } from '../../../shared/world.js';
 import { pendingLevel, pendingType, unitLocked, unitSpeedBonus } from '../../../shared/commands.js';
 import {
+  diplo, relation, allianceOf, allianceBlocker, peaceBetween, teamOf, systemShare, empirePower,
+} from '../../../shared/diplomacy.js';
+import { planAttack, FORCES } from '../../../shared/plan.js';
+import { teamShareNeeded } from '../../../shared/sim.js';
+import {
   surface, networks, yieldMult, maxBuildings, buildingCount, occupancy, TILE, tileBonus, ROAD_COST, cities,
 } from '../../../shared/surface.js';
 import { iconUrl } from '../render/sprites.js';
 import { renderPlanetStrip, FRAMES } from '../render/planets.js';
 import { sfx, vibrate, soundEnabled, setSound } from '../audio.js';
-import { esc, fmt, fmtTime } from './util.js';
+import { esc, fmt, fmtTime, morph } from './util.js';
+import { HELP_HTML } from './help.js';
 
 const ARMY = ['fighter', 'corvette', 'transport', 'frigate', 'cruiser', 'dreadnought', 'marine'];
+const REL = {
+  ally: ['ALLY', 'green-t'], peace: ['PEACE', 'blue-t'], war: ['AT WAR', 'red-t'], neutral: ['NEUTRAL', 'muted'], self: ['YOU', 'c'],
+};
+const QUICK_CHAT = ['Hi!', 'Ally?', 'Help me!', 'Attack them!', 'Peace?', 'Thanks!', 'GG', 'Nooo', '😂', '🫡', '💀', '🔥'];
 const GROUND = ['town', 'factory', 'shipyard', 'barracks', 'defense'];
 
 export class Hud {
@@ -39,6 +49,13 @@ export class Hud {
     this.deadShown = false;
     this.adoptShown = false;
     this.planetImgs = new Map();
+    this.force = FORCES.includes(Number(localStorage.getItem('conquer.force'))) ? Number(localStorage.getItem('conquer.force')) : 0.5;
+    this.live = null;
+    this.unread = 0;
+    const d0 = this.world ? diplo(this.world) : null;
+    this.chatSeen = d0 && d0.chat.length ? d0.chat[d0.chat.length - 1].id : 0;
+    this.chatCh = 'all';
+    this.shownOffers = new Set();
     this.mount();
     renderer.onTap = (id) => this.tap(id);
     renderer.onEnterSurface = (id) => this.enterSurface(id);
@@ -46,7 +63,6 @@ export class Hud {
     renderer.onSurfaceTap = (t) => this.surfaceTap(t);
     renderer.onRoad = (tiles) => this.placeRoad(tiles);
     renderer.canEditSurface = () => this.surfSys()?.owner === this.myId && this.myId != null;
-    this.ssig = '';
     source.onEvent((ev) => this.onEvent(ev));
     if (source.onAway) source.onAway((a) => this.showAway(a));
     const fx = renderer.fx;
@@ -67,6 +83,17 @@ export class Hud {
         sfx.explosion(8);
       }
     });
+    fx.on('capitulation', (ev) => {
+      sfx.conquer();
+      if (ev.by === this.myId) {
+        vibrate([80, 40, 80, 40, 200]);
+        this.banner('CAPITULATION!', `${this.nameOf(ev.owner)} surrenders ${ev.systems.length} world${ev.systems.length > 1 ? 's' : ''}`, this.colorOf(ev.by));
+      } else if (ev.owner === this.myId) {
+        vibrate([300, 100, 300]);
+        this.banner('SURRENDER', `Your empire falls to ${this.nameOf(ev.by)}`, '#ff4d5e');
+      }
+    });
+    fx.on('capflip', () => sfx.tap());
     fx.on('defended', (ev) => {
       if (ev.def === this.myId) {
         sfx.done();
@@ -90,14 +117,17 @@ export class Hud {
         <div class="res"><img class="icon" src="${iconUrl('credits')}"><div><b id="r-c">0</b><br><small id="r-ci"></small></div></div>
         <div class="res"><img class="icon" src="${iconUrl('metal')}"><div><b id="r-m">0</b><br><small id="r-mi"></small></div></div>
         <div class="res"><img class="icon" src="${iconUrl('planets')}"><b id="r-p">0</b></div>
+        <div class="res cease hidden" id="cease"><img class="icon" src="${iconUrl('shield')}"><b id="r-cease"></b></div>
       </div>
       <div id="sidebtns">
         <button class="btn" data-act="home" aria-label="Home"><img class="icon" src="${iconUrl('home')}"></button>
         <button class="btn" data-act="fit" aria-label="Overview"><img class="icon" src="${iconUrl('fit')}"></button>
+        <button class="btn" data-act="diplo" aria-label="Diplomacy"><img class="icon" src="${iconUrl('ally', '#3fa9ff')}"><span class="badge hidden" id="b-diplo"></span></button>
+        <button class="btn" data-act="chat" aria-label="Chat"><img class="icon" src="${iconUrl('chat')}"><span class="badge hidden" id="b-chat"></span></button>
         <button class="btn" data-act="ranks" aria-label="Rankings"><img class="icon" src="${iconUrl('crown')}"></button>
       </div>
       <div id="modebar" class="px hidden"></div>
-      <div id="toasts"></div>
+      <div id="leftcol"><div id="offers"></div><div id="ops"></div><div id="toasts"></div></div>
       <div id="banner"></div>
       <div id="panel" class="px hidden"></div>
       <div id="surfbar" class="px hidden"></div>
@@ -111,15 +141,28 @@ export class Hud {
     };
     this.onInput = (e) => {
       if (e.target.dataset.slide != null) this.slide(e.target);
+      if (e.target.dataset.gift != null) this.giftSlide(e.target);
     };
+    this.onKey = (e) => {
+      if (e.target.id === 'chat-in' && e.key === 'Enter') { e.preventDefault(); this.act('saytxt', {}); return; }
+      if (e.target.tagName === 'INPUT') return;
+      // Desktop: Q / E change the attack force, Escape closes things.
+      const i = FORCES.indexOf(this.force);
+      if (e.key === 'q' || e.key === 'Q') this.setForce(FORCES[Math.max(0, i - 1)]);
+      else if (e.key === 'e' || e.key === 'E') this.setForce(FORCES[Math.min(FORCES.length - 1, i + 1)]);
+      else if (e.key === 'Escape') this.back();
+    };
+    window.addEventListener('keydown', this.onKey);
     this.root.addEventListener('click', this.onClick);
     this.root.addEventListener('input', this.onInput);
     if (this.src.onStatus) {
       this.src.onStatus((s) => {
         const c = this.$('conn');
         if (!c) return;
-        c.classList.toggle('hidden', s === 'online');
-        c.textContent = s === 'reconnecting' ? 'RECONNECTING...' : s;
+        c.classList.toggle('hidden', s === 'online' || s === 'host');
+        c.textContent = { reconnecting: this.src.kind === 'friends' ? 'HOST LEFT. RECONNECTING...' : 'RECONNECTING...', offline: 'OFFLINE. RETRYING...' }[s] || s;
+        if (s === 'host' && this.src.kind === 'friends' && this.wasGuest) this.toast('The host left. Your phone is hosting the galaxy now.', 'warn');
+        if (s === 'online') this.wasGuest = true;
       });
     }
   }
@@ -127,6 +170,7 @@ export class Hud {
   destroy() {
     this.root.removeEventListener('click', this.onClick);
     this.root.removeEventListener('input', this.onInput);
+    window.removeEventListener('keydown', this.onKey);
     this.root.innerHTML = '';
     this.r.onTap = () => {};
     this.r.onEnterSurface = () => {};
@@ -168,11 +212,38 @@ export class Hud {
       case 'cancel': return this.cmd({ type: 'cancel', sys: sys.id, queue: d.q, index: Number(d.i) }, null);
       case 'sendmode': return this.enterTarget(sys.id);
       case 'canceltarget': this.mode = 'normal'; this.sendFrom = null; return;
-      case 'attack': {
+      case 'custom': {
         const from = this.bestSource(sys.id);
         if (from == null) return this.toast('No ships nearby. Build some at a Shipyard!', 'bad');
         return this.openSend(from, sys.id);
       }
+      case 'quick': return this.quickAttack(sys.id);
+      case 'force': return this.setForce(Number(d.v));
+      case 'diplo': return this.showDiplomacy();
+      case 'chat': return this.showChat();
+      case 'propose': return this.cmd({ type: 'propose', to: Number(d.to), kind: d.kind }, sfx.select).then((r) => {
+        if (r.ok) this.toast(d.kind === 'alliance' ? `Alliance offered to ${this.nameOf(Number(d.to))}` : `Peace offered to ${this.nameOf(Number(d.to))}`, '');
+      });
+      case 'accept': case 'decline': {
+        const offer = diplo(this.world).offers.find((o) => o.id === Number(d.offer));
+        return this.cmd({ type: 'respond', offer: Number(d.offer), accept: a === 'accept' }, a === 'accept' ? sfx.done : sfx.select).then((r) => {
+          if (r.ok && a === 'decline' && offer) this.toast(`You declined ${this.nameOf(offer.from)}`, '');
+        });
+      }
+      case 'betray': return this.modal(`<h2 class="red-t">LEAVE ALLIANCE?</h2>
+        <p>Leaving is a <b class="red-t">betrayal</b>: your former allies will be at war with you, and CPUs will not trust you for a long time.</p>
+        <button class="btn wide red" data-act="betray-yes">BETRAY THEM</button><button class="btn wide" data-act="diplo">KEEP THE ALLIANCE</button>`);
+      case 'betray-yes': return this.cmd({ type: 'betray' }, sfx.lost).then((r) => { if (r.ok) this.showDiplomacy(); });
+      case 'giftdlg': return this.showGift(Number(d.to));
+      case 'giftsend': return this.sendGift();
+      case 'say': return this.say(d.text);
+      case 'saytxt': {
+        const inp = this.$('chat-in');
+        const text = inp ? inp.value : '';
+        if (inp) inp.value = '';
+        return this.say(text);
+      }
+      case 'chch': this.chatCh = this.chatCh === 'all' ? 'team' : 'all'; return this.refreshLive();
       case 'settle': return this.cmd({ type: 'start', sys: sys.id }, sfx.conquer).then((r) => {
         if (r.ok) {
           this.banner('WELCOME', sys.name, this.me.color);
@@ -190,13 +261,17 @@ export class Hud {
       case 'send-none': return this.sendAll(false);
       case 'launch': return this.launch();
       case 'modal-close': return this.closeModal();
+      case 'back': return this.back();
+      case 'invite': return this.showInvite();
+      case 'share': return this.share();
+      case 'copycode': return this.copy(this.src.code);
       case 'sound': setSound(!soundEnabled()); return this.showMenu();
       case 'help': return this.showHelp();
       case 'quit': this.closeModal(); return this.app.quit();
       case 'newgame': this.closeModal(); return this.app.newGameScreen();
       case 'surface': return this.enterSurface(this.sel);
       case 'exitsurf': return this.exitSurface();
-      case 'tool': this.r.surface.tool = d.tool; this.r.surface.armed = null; if (d.tool !== 'select') this.r.surface.selected = null; this.ssig = ''; return;
+      case 'tool': this.r.surface.tool = d.tool; this.r.surface.armed = null; if (d.tool !== 'select') this.r.surface.selected = null; return;
       case 'sup': return this.cmd({ type: 'upgrade', sys: this.r.surface.sysId, slot: Number(d.slot) });
       case 'sdemolish': {
         const sv = this.r.surface;
@@ -209,7 +284,42 @@ export class Hud {
     }
   }
 
+  setForce(f) {
+    if (!FORCES.includes(f)) return;
+    this.force = f;
+    localStorage.setItem('conquer.force', String(f));
+    this.sig = '';
+  }
+
+  // Android back button / Escape: close the topmost thing. Returns false when nothing was open.
+  back() {
+    if (this.$('modal').innerHTML) { this.closeModal(); return true; }
+    if (this.r.view === 'surface') { this.exitSurface(); return true; }
+    if (this.mode === 'target') { this.mode = 'normal'; this.sendFrom = null; return true; }
+    if (this.sel != null) { this.select(null); return true; }
+    return false;
+  }
+
+  async quickAttack(targetId) {
+    const w = this.world;
+    const plan = planAttack(w, this.myId, targetId, this.force);
+    if (!plan) return this.toast('No ships can reach it. Build warships at a Shipyard!', 'bad');
+    const r = await this.cmd({ type: 'send', from: plan.from, to: plan.to, ships: plan.ships, troops: plan.troops }, sfx.launch);
+    if (!r.ok) return;
+    vibrate(40);
+    const ally = relation(w, this.myId, w.systems[targetId].owner) === 'ally';
+    const n = countShips(plan.ships);
+    this.toast(`${ally ? 'Reinforcements' : 'Attack'}: ${n} ship${n > 1 ? 's' : ''}${plan.troops ? ` + ${plan.troops} marines` : ''} from ${this.sysName(plan.from)}`, ally ? 'good' : '', targetId);
+  }
+
+  say(text) {
+    text = String(text || '').trim();
+    if (!text) return;
+    this.cmd({ type: 'chat', text, ch: this.chatCh }, sfx.select).then(() => this.refreshLive());
+  }
+
   select(id) {
+    if (id !== this.sel) { const p = this.$('panel'); if (p) p.scrollTop = 0; }
     this.sel = id;
     this.slot = null;
     this.r.selected = id;
@@ -387,7 +497,6 @@ export class Hud {
     this.select(null);
     this.r.enterSurface(id);
     this.r.surface.tool = 'select';
-    this.ssig = '';
     sfx.launch();
     vibrate(30);
     this.$('sidebtns').classList.add('hidden');
@@ -406,7 +515,6 @@ export class Hud {
     const sv = this.r.surface;
     const sys = this.surfSys();
     if (!sys) return;
-    this.ssig = '';
     if (!t) { sv.selected = null; sv.armed = null; return; }
     const mine = sys.owner === this.myId;
     if (sv.tool === 'select' || !mine) {
@@ -534,26 +642,203 @@ export class Hud {
     const bar = this.$('surfbar');
     const sys = this.surfSys();
     if (!sys) { bar.classList.add('hidden'); return; }
-    const sv = this.r.surface;
-    const sig = JSON.stringify([sys.id, sys.owner, sv.tool, sv.selected, sv.armed, sys.buildings, (sys.roads || []).length, sys.bq.map((q) => [q.slot, q.level]),
-      this.affordSig(sys), Math.floor((this.me?.credits || 0) / 25), Math.floor((this.me?.metal || 0) / 25)]);
-    if (sig !== this.ssig) {
-      this.ssig = sig;
-      bar.innerHTML = this.surfaceBarHtml(sys);
-      bar.classList.remove('hidden');
-    }
+    morph(bar, this.surfaceBarHtml(sys));
+    bar.classList.remove('hidden');
   }
 
   // ---------- modals ----------
   modal(html) {
+    this.live = null;
     this.$('modal').innerHTML = `<div class="modal-wrap"><div class="modal px">${html}</div></div>`;
   }
 
-  closeModal() { this.$('modal').innerHTML = ''; }
+  // A modal that keeps itself up to date (diplomacy, chat) without losing scroll or typing.
+  liveModal(kind, render) {
+    this.modal(render());
+    this.live = { kind, render };
+  }
+
+  refreshLive() {
+    if (!this.live) return;
+    const box = this.$('modal').querySelector('.modal');
+    if (!box) { this.live = null; return; }
+    const log = box.querySelector('.chatlog');
+    const atBottom = log ? log.scrollTop + log.clientHeight >= log.scrollHeight - 8 : false;
+    morph(box, this.live.render());
+    if (log && atBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  closeModal() { this.live = null; this.$('modal').innerHTML = ''; }
+
+  // ---------- diplomacy ----------
+  relBadge(fid) {
+    const rel = relation(this.world, this.myId, fid);
+    const [label, cls] = REL[rel];
+    const p = rel === 'peace' ? peaceBetween(this.world, this.myId, fid) : null;
+    return `<span class="rel ${cls}">${label}${p ? ' ' + fmtTime(this.rt(p.until - this.world.time)) : ''}</span>`;
+  }
+
+  // Buttons for dealing with another empire: offers, gifts, answering their offers.
+  diploButtons(fid) {
+    const w = this.world, d = diplo(w), me = this.myId;
+    if (!this.me?.alive) return '';
+    const rel = relation(w, me, fid);
+    let h = '';
+    for (const o of d.offers.filter((x) => x.from === fid && x.to === me)) {
+      h += `<div class="offer-in"><img class="icon s" src="${iconUrl(o.kind === 'alliance' ? 'ally' : 'peace', this.colorOf(fid))}">
+        <span class="grow">Offers ${o.kind === 'alliance' ? 'an <b class="green-t">ALLIANCE</b>' : '<b class="blue-t">PEACE</b>'}</span>
+        <button class="btn tiny green" data-act="accept" data-offer="${o.id}">ACCEPT</button><button class="btn tiny" data-act="decline" data-offer="${o.id}">NO</button></div>`;
+    }
+    const sent = (kind) => d.offers.some((o) => o.from === me && o.to === fid && o.kind === kind);
+    h += '<div class="row wrap">';
+    if (rel === 'ally') {
+      h += `<button class="btn small" data-act="giftdlg" data-to="${fid}"><img class="icon s" src="${iconUrl('gift')}"> GIFT</button>`;
+    } else {
+      const block = allianceBlocker(w, me, fid);
+      h += `<button class="btn small green" data-act="propose" data-kind="alliance" data-to="${fid}" ${block || sent('alliance') ? 'disabled' : ''}>
+        <img class="icon s" src="${iconUrl('ally', '#52e36a')}"> ${sent('alliance') ? 'SENT' : 'ALLY'}</button>`;
+      h += `<button class="btn small" data-act="propose" data-kind="peace" data-to="${fid}" ${rel === 'peace' || sent('peace') ? 'disabled' : ''}>
+        <img class="icon s" src="${iconUrl('peace')}"> ${sent('peace') ? 'SENT' : 'PEACE'}</button>`;
+      h += `<button class="btn small" data-act="giftdlg" data-to="${fid}"><img class="icon s" src="${iconUrl('gift')}"> GIFT</button>`;
+    }
+    return h + '</div>';
+  }
+
+  diplomacyHtml() {
+    const w = this.world, d = diplo(w), me = this.myId;
+    const al = allianceOf(w, me);
+    let h = '<h2>DIPLOMACY</h2>';
+    if (al) {
+      const team = teamOf(w, me);
+      const need = teamShareNeeded(w.victory || 0.7, team.length);
+      h += `<div class="allybox"><div class="row"><img class="icon" src="${iconUrl('ally', this.me.color)}"><b class="grow green-t h" style="font-size:10px">${esc(al.name)}</b>
+        <button class="btn tiny red" data-act="betray"><img class="icon s" src="${iconUrl('betray')}"> LEAVE</button></div>
+        <div>${team.map((m) => `<span style="color:${this.colorOf(m)}">${esc(this.nameOf(m))}${m === me ? ' (you)' : ''}</span>`).join(' · ')}</div>
+        <div class="muted" style="font-size:17px">Together you hold ${Math.round(systemShare(w, team) * 100)}% · win at ${Math.round(need * 100)}%</div></div>`;
+    } else {
+      h += `<p class="muted" style="font-size:17px">Allies never fight each other, can send each other ships and gifts, and win together. Peace stops attacks for ${fmtTime(this.rt(3600))}.</p>`;
+    }
+    const rows = w.factions.filter((f) => f.alive && f.id !== me && !f.retired)
+      .map((f) => ({ f, n: ownedSystems(w, f.id).length, p: empirePower(w, f.id) }))
+      .sort((a, b) => (d.offers.some((o) => o.from === b.f.id && o.to === me) ? 1 : 0) - (d.offers.some((o) => o.from === a.f.id && o.to === me) ? 1 : 0) || b.n - a.n);
+    for (const { f, n } of rows) {
+      const fal = allianceOf(w, f.id);
+      h += `<div class="dip" data-key="f${f.id}"><div class="row"><span class="swatch" style="background:${f.color}"></span>
+        <b class="grow">${esc(f.name)} <span class="muted">${f.isBot ? 'CPU' : 'PLAYER'}</span></b>${this.relBadge(f.id)}</div>
+        <div class="muted" style="font-size:16px"><img class="icon s" src="${iconUrl('planets')}"> ${n} world${n === 1 ? '' : 's'}${fal ? ' · ' + esc(fal.name) : ''}</div>
+        ${this.diploButtons(f.id)}</div>`;
+    }
+    if (!rows.length) h += '<p class="muted">Nobody else is left.</p>';
+    return h + '<button class="btn wide" data-act="modal-close" style="margin-top:10px">CLOSE</button>';
+  }
+
+  showDiplomacy() {
+    if (!this.me) return;
+    this.liveModal('diplo', () => this.diplomacyHtml());
+  }
+
+  showGift(to) {
+    const me = this.me;
+    if (!me) return;
+    this.gift = { to, c: Math.min(Math.floor(me.credits), 200), m: Math.min(Math.floor(me.metal), 100) };
+    this.modal(`<h2><img class="icon" src="${iconUrl('gift')}"> GIFT TO <span style="color:${this.colorOf(to)}">${esc(this.nameOf(to))}</span></h2>
+      <div class="slider-row"><img class="icon l" src="${iconUrl('credits')}"><input class="grow" type="range" min="0" max="${Math.floor(me.credits)}" step="10" value="${this.gift.c}" data-gift="c"><span class="cnt" id="g-c">${this.gift.c}</span></div>
+      <div class="slider-row"><img class="icon l" src="${iconUrl('metal')}"><input class="grow" type="range" min="0" max="${Math.floor(me.metal)}" step="10" value="${this.gift.m}" data-gift="m"><span class="cnt" id="g-m">${this.gift.m}</span></div>
+      <p class="muted" style="font-size:17px">CPUs remember generosity: gifts make them more willing to sign peace or an alliance.</p>
+      <button class="btn big wide yellow" data-act="giftsend">SEND GIFT</button>
+      <button class="btn wide" data-act="diplo">BACK</button>`);
+  }
+
+  giftSlide(input) {
+    this.gift[input.dataset.gift] = Number(input.value);
+    const lbl = this.$('g-' + input.dataset.gift);
+    if (lbl) lbl.textContent = fmt(Number(input.value));
+  }
+
+  async sendGift() {
+    const g = this.gift;
+    const r = await this.cmd({ type: 'gift', to: g.to, c: g.c, m: g.m }, sfx.done);
+    if (r.ok) { this.toast(`Gift sent to ${this.nameOf(g.to)}`, 'good'); this.showDiplomacy(); }
+  }
+
+  // ---------- chat ----------
+  chatHtml() {
+    const w = this.world, d = diplo(w), me = this.myId;
+    const al = allianceOf(w, me);
+    if (!al) this.chatCh = 'all';
+    const mine = (m) => m.ch !== 'team' || (al && al.members.includes(m.from));
+    const msgs = d.chat.filter(mine);
+    let h = '<h2>CHAT</h2><div class="chatlog">';
+    h += msgs.map((m) => `<div class="msg" data-key="m${m.id}"><b style="color:${this.colorOf(m.from)}">${esc(this.nameOf(m.from))}${m.ch === 'team' ? ' <span class="green-t">[ALLY]</span>' : ''}:</b> ${esc(m.text)}</div>`).join('')
+      || '<div class="muted">No messages yet. Say hi!</div>';
+    h += `</div><div class="quick">${QUICK_CHAT.map((q) => `<button class="btn tiny" data-act="say" data-text="${esc(q)}">${esc(q)}</button>`).join('')}</div>
+      <div class="row"><input class="txt grow" id="chat-in" maxlength="80" placeholder="Message..." autocomplete="off">
+      <button class="btn small yellow" data-act="saytxt">SEND</button></div>
+      ${al ? `<button class="btn small wide ${this.chatCh === 'team' ? 'green' : ''}" data-act="chch">TO: ${this.chatCh === 'team' ? 'ALLIES ONLY' : 'EVERYONE'}</button>` : ''}
+      <button class="btn wide" data-act="modal-close">CLOSE</button>`;
+    return h;
+  }
+
+  showChat() {
+    this.unread = 0;
+    this.liveModal('chat', () => this.chatHtml());
+    const log = this.$('modal').querySelector('.chatlog');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  // New chat lines: toast them and count unread while the chat is closed.
+  checkChat() {
+    const d = diplo(this.world);
+    const al = allianceOf(this.world, this.myId);
+    for (const m of d.chat) {
+      if (m.id <= this.chatSeen) continue;
+      this.chatSeen = m.id;
+      if (m.from === this.myId) continue;
+      if (m.ch === 'team' && !(al && al.members.includes(m.from))) continue;
+      if (this.live && this.live.kind === 'chat') continue;
+      this.unread++;
+      this.toast(`${this.nameOf(m.from)}: ${m.text}`, 'chat');
+    }
+  }
+
+  showInvite() {
+    const code = this.src.code;
+    const web = /^https?:$/.test(location.protocol) && !/^(localhost|127\.)/.test(location.hostname);
+    const link = web ? `${location.origin}${location.pathname}?join=${code}` : '';
+    this.inviteText = `Join my galaxy in Conquer the Universe! Open the game, tap PLAY WITH FRIENDS and enter code ${code}${link ? ' or open ' + link : ''}`;
+    this.modal(`<h2><img class="icon" src="${iconUrl('friends')}"> INVITE FRIENDS</h2>
+      <p>Your friends enter this code in <b>PLAY WITH FRIENDS</b>:</p>
+      <div class="bigcode">${esc(code)}</div>
+      <button class="btn big wide yellow" data-act="share"><img class="icon s" src="${iconUrl('share')}"> SHARE INVITE</button>
+      <button class="btn wide" data-act="copycode">COPY CODE</button>
+      <p class="muted" style="font-size:17px">They need the app (or the web version). Anyone can join while someone in the game has it open. CPUs keep the galaxy busy.</p>
+      <button class="btn wide" data-act="modal-close">BACK TO WAR</button>`);
+  }
+
+  async share() {
+    try {
+      if (navigator.share) { await navigator.share({ title: 'Conquer the Universe', text: this.inviteText }); return; }
+    } catch { /* cancelled: fall back to copying */ }
+    this.copy(this.inviteText);
+  }
+
+  async copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast('Copied!', 'good');
+    } catch {
+      this.toast(`Code: ${this.src.code}`, 'warn');
+    }
+  }
 
   showMenu() {
     const solo = this.src.kind === 'solo';
+    const friends = this.src.kind === 'friends';
     this.modal(`<h2>MENU</h2>
+      ${friends ? `<div class="allybox" style="border-color:var(--yellow);background:#2a2408"><div class="row"><b class="grow">GAME <span class="h c" style="font-size:11px;letter-spacing:2px">${esc(this.src.code)}</span></b>
+        <span class="muted">${this.src.role === 'host' ? 'YOU HOST' : 'CONNECTED'}</span></div>
+        <div class="muted" style="font-size:17px">${this.src.online.size} player${this.src.online.size === 1 ? '' : 's'} online</div></div>
+        <button class="btn wide yellow" data-act="invite"><img class="icon s" src="${iconUrl('share')}"> INVITE FRIENDS</button>` : ''}
       <div class="menu" style="width:100%">
         <button class="btn wide" data-act="modal-close">RESUME</button>
         <button class="btn wide" data-act="sound">SOUND: ${soundEnabled() ? 'ON' : 'OFF'}</button>
@@ -561,7 +846,7 @@ export class Hud {
         <button class="btn wide" data-act="ranks">RANKINGS</button>
         <button class="btn wide red" data-act="quit">${solo ? 'SAVE & EXIT' : 'LEAVE GALAXY'}</button>
       </div>
-      <p class="foot">${solo ? 'Your galaxy keeps going while the app is closed.' : 'The galaxy keeps running on the server while you are away.'}</p>`);
+      <p class="foot">${solo ? 'Your galaxy keeps going while the app is closed.' : friends ? 'If you host and leave, another player takes over. Time catches up when anyone comes back.' : 'The galaxy keeps running on the server while you are away.'}</p>`);
   }
 
   showRanks() {
@@ -574,31 +859,31 @@ export class Hud {
       return { f, n: sys.length, ships };
     }).sort((a, b) => b.n - a.n || b.ships - a.ships);
     const total = w.systems.length;
+    const share = w.victory || 0.7;
+    const team = this.me ? teamOf(w, this.myId) : [];
+    const mineShare = systemShare(w, team);
+    const need = teamShareNeeded(share, team.length);
     this.modal(`<h2>GALAXY RANKINGS</h2>
-      <p class="muted">Control ${Math.ceil(total * 0.7)} of ${total} systems to win.</p>
+      <p class="muted" style="font-size:17px">Hold ${Math.round(share * 100)}% of the galaxy (${Math.ceil(total * share)} of ${total} worlds) to win. Alliances need +10% per extra member.</p>
+      ${this.me ? `<div class="vs" title="you"><i style="width:${(mineShare * 100).toFixed(1)}%;background:${this.me.color}"></i><i style="width:${Math.max(0, need - mineShare) * 100}%;background:#2a3155"></i></div>
+      <p style="font-size:17px">${team.length > 1 ? 'Your alliance' : 'You'}: <b>${Math.round(mineShare * 100)}%</b> of ${Math.round(need * 100)}%</p>` : ''}
       ${rows.map(({ f, n, ships }, i) => `<div class="rank"><b class="h" style="font-size:9px;width:22px">${i + 1}</b>
         <span class="swatch" style="background:${f.color}"></span>
-        <span class="grow" style="${f.alive ? '' : 'text-decoration:line-through;opacity:.5'}">${esc(f.name)}${f.id === this.myId ? ' <b class="c">(YOU)</b>' : f.isBot ? ' <span class="muted">CPU</span>' : ''}</span>
+        <span class="grow" style="${f.alive ? '' : 'text-decoration:line-through;opacity:.5'}">${this.src.online && this.src.online.has(f.id) ? '<span class="green-t" title="online">●</span> ' : ''}${esc(f.name)}${f.id === this.myId ? ' <b class="c">(YOU)</b>' : f.isBot ? ' <span class="muted">CPU</span>' : ''}
+          ${f.alive && f.id !== this.myId && this.me ? this.relBadge(f.id) : ''}${allianceOf(w, f.id) ? `<br><span class="muted" style="font-size:15px">${esc(allianceOf(w, f.id).name)}</span>` : ''}</span>
         <span><img class="icon s" src="${iconUrl('planets')}"> ${n}</span>
         <span style="width:64px;text-align:right"><img class="icon s" src="${iconUrl('fighter', f.color)}"> ${fmt(ships)}</span></div>`).join('')}
       <button class="btn wide" data-act="modal-close" style="margin-top:12px">CLOSE</button>`);
   }
 
   showHelp() {
-    this.modal(`<h2>HOW TO PLAY</h2><div class="help">
-      <p><b>1. Settle.</b> Pick a homeworld. You start with a Town, Factory, Shipyard and Barracks.</p>
-      <p><b>2. Build cities.</b> Pinch-zoom into your planet (or tap OPEN SURFACE) and place buildings on exact tiles. Towns make <span class="c">credits</span>, Factories make <span class="m">metal</span>.</p>
-      <p><b>3. Connect.</b> Draw roads with your finger. Buildings linked to your hub earn full income; 4+ linked towns become a <span class="c">CITY</span> (up to +100%). Factories on ore get +50%, towns on the coast +25%. Upgrade up to L${MAX_LEVEL}.</p>
-      <p><b>4. Arm up.</b> Shipyards build warships, Barracks train marines. Transports carry 20 marines each.</p>
-      <p><b>5. Conquer.</b> Tap one of your planets, open FLEET and send ships to a target, or tap an enemy and hit ATTACK. Win the space battle, then land more marines than they have defenders to take the planet.</p>
-      <p><b>6. Defend.</b> Defense Grids and Space Stations shoot invaders. Keep ships and marines on border worlds.</p>
-      <p><b>Upkeep:</b> ships and marines cost credits every second, so do not overbuild.</p>
-      <p><b>Win</b> by controlling 70% of the galaxy. Time keeps flowing while your phone is off, so check back on your empire!</p>
+    this.modal(`<h2>HOW TO PLAY</h2><div class="help">${HELP_HTML}
       </div><button class="btn wide" data-act="modal-close">GOT IT</button>`);
   }
 
   showAway(a) {
-    const mine = a.events.filter((e) => e.att === this.myId || e.def === this.myId || e.owner === this.myId);
+    const me = this.myId;
+    const mine = a.events.filter((e) => e.att === me || e.def === me || e.owner === me || e.by === me || e.to === me || e.victims?.includes(me));
     const lines = [];
     let won = 0, lost = 0, defended = 0, built = 0;
     for (const e of mine) {
@@ -608,6 +893,10 @@ export class Hud {
         else if (e.def === this.myId) { defended++; lines.push(`<div>Defended ${esc(this.sysName(e.sys))} from ${esc(this.nameOf(e.att))}</div>`); }
         else if (e.att === this.myId) lines.push(`<div class="c">Attack on ${esc(this.sysName(e.sys))}: ${e.result.replace('_', ' ')}</div>`);
       } else if (e.type === 'built') built++;
+      else if (e.type === 'capitulated') lines.push(e.by === this.myId ? `<div class="green-t">${esc(this.nameOf(e.owner))} surrendered ${e.systems.length} worlds to you</div>` : `<div class="red-t">You surrendered to ${esc(this.nameOf(e.by))}</div>`);
+      else if (e.type === 'betrayal' && e.victims?.includes(this.myId)) lines.push(`<div class="red-t">${esc(this.nameOf(e.owner))} betrayed you</div>`);
+      else if (e.type === 'gift' && e.to === this.myId) lines.push(`<div class="green-t">Gift from ${esc(this.nameOf(e.from))}</div>`);
+      else if (e.type === 'alliance' && (e.from === this.myId || e.to === this.myId)) lines.push(`<div class="green-t">Joined the ${esc(e.name)}</div>`);
     }
     if (!mine.length && !a.credits) return;
     this.modal(`<h2>WHILE YOU WERE AWAY${a.seconds ? ' (' + fmtTime(a.seconds) + ')' : ''}</h2>
@@ -619,12 +908,14 @@ export class Hud {
 
   showEnd() {
     const w = this.world;
-    const win = w.ended.winner === this.myId;
+    const team = w.ended.team || [w.ended.winner];
+    const win = team.includes(this.myId);
     if (win) sfx.victory(); else sfx.lost();
     const solo = this.src.kind === 'solo';
+    if (this.app.onGameEnd) this.app.onGameEnd({ win, world: w, myId: this.myId, kind: this.src.kind });
     this.modal(`<h2 style="font-size:18px;text-align:center;color:${win ? '#ffd23f' : '#ff4d5e'}">${win ? 'VICTORY!' : 'DEFEAT'}</h2>
-      <p style="text-align:center">${win ? 'The galaxy bows to you, commander.' : `${esc(w.ended.name)} conquered the galaxy.`}</p>
-      ${solo ? '' : '<p class="muted" style="text-align:center">A new season starts in about 2 minutes.</p>'}
+      <p style="text-align:center">${win ? (team.length > 1 ? `The ${esc(w.ended.name)} rules the galaxy together!` : 'The galaxy bows to you, commander.') : `${esc(w.ended.name)} conquered the galaxy.`}</p>
+      ${this.src.kind === 'online' ? '<p class="muted" style="text-align:center">A new season starts in about 2 minutes.</p>' : ''}
       ${solo ? '<button class="btn wide yellow" data-act="newgame">NEW GAME</button>' : ''}
       <button class="btn wide" data-act="quit">BACK TO TITLE</button>
       <button class="btn wide" data-act="modal-close">KEEP LOOKING</button>`);
@@ -657,6 +948,7 @@ export class Hud {
     d.className = 'toast ' + kind;
     d.textContent = text;
     if (sysId != null) { d.dataset.act = 'focus'; d.dataset.sys = sysId; }
+    else if (kind === 'chat') d.dataset.act = 'chat';
     box.appendChild(d);
     while (box.children.length > 4) box.firstChild.remove();
     setTimeout(() => d.remove(), 4200);
@@ -721,7 +1013,56 @@ export class Hud {
         if (ev.owner !== me) this.toast(`${ev.name} has been wiped out!`, 'warn');
         break;
       case 'start':
-        if (ev.owner !== me && this.src.kind === 'online') this.toast(`${this.nameOf(ev.owner)} entered the galaxy`, '');
+        if (ev.owner !== me && this.src.kind !== 'solo') this.toast(`${this.nameOf(ev.owner)} entered the galaxy`, '');
+        break;
+      case 'offer':
+        if (ev.from === me) break;
+        if (ev.to !== me) break;
+        this.toast(`${this.nameOf(ev.from)} offers ${ev.kind === 'alliance' ? 'an alliance' : 'peace'}`, 'warn');
+        break;
+      case 'declined':
+        if (ev.from === me) { sfx.error(); this.toast(`${this.nameOf(ev.to)} declined your ${ev.kind === 'alliance' ? 'alliance' : 'peace offer'}`, 'bad'); }
+        break;
+      case 'alliance':
+        if (ev.from === me || ev.to === me) {
+          sfx.victory();
+          vibrate([40, 30, 120]);
+          this.banner('ALLIANCE!', `${ev.name}: ${this.nameOf(ev.from === me ? ev.to : ev.from)}`, '#52e36a');
+        } else this.toast(`${this.nameOf(ev.from)} and ${this.nameOf(ev.to)} joined the ${ev.name}`, '');
+        break;
+      case 'peace':
+        if (ev.from === me || ev.to === me) {
+          sfx.done();
+          this.toast(`Peace with ${this.nameOf(ev.from === me ? ev.to : ev.from)} for ${fmtTime(this.rt(ev.until - this.world.time))}`, 'good');
+        }
+        break;
+      case 'betrayal':
+        if (ev.victims.includes(me)) {
+          sfx.lost();
+          vibrate([200, 60, 200]);
+          this.banner('BETRAYED!', `${this.nameOf(ev.owner)} left the ${ev.name}`, '#ff4d5e');
+        } else if (ev.owner === me) this.toast(`You left the ${ev.name}. They will not forget.`, 'bad');
+        else this.toast(`${this.nameOf(ev.owner)} betrayed the ${ev.name}!`, 'warn');
+        break;
+      case 'gift':
+        if (ev.to === me) { sfx.done(); this.toast(`Gift from ${this.nameOf(ev.from)}: +${fmt(ev.c)}c +${fmt(ev.m)}m`, 'good'); }
+        break;
+      case 'reinforce':
+        if (ev.to === me) this.toast(`${this.nameOf(ev.owner)} sent reinforcements to ${this.sysName(ev.sys)}`, 'good', ev.sys);
+        else if (ev.owner === me) this.toast(`Reinforcements reached ${this.sysName(ev.sys)}`, 'good', ev.sys);
+        break;
+      case 'calledoff':
+        if (ev.owner === me) this.toast(`Attack on ${this.sysName(ev.sys)} called off: you are not at war`, 'warn', ev.sys);
+        break;
+      case 'capitulated':
+        this.r.fx.playCapitulation(ev, w);
+        if (ev.by !== me && ev.owner !== me) this.toast(`${this.nameOf(ev.owner)} surrendered to ${this.nameOf(ev.by)}!`, 'warn', ev.sys);
+        break;
+      case 'capital_lost':
+        if (ev.owner === me) {
+          sfx.lost();
+          this.banner('CAPITAL LOST', 'Your fleets are in disarray', '#ff4d5e');
+        } else if (ev.by === me) this.toast(`${this.nameOf(ev.owner)}'s capital fell. Their army is in chaos!`, 'good', ev.sys);
         break;
       default:
     }
@@ -760,6 +1101,8 @@ export class Hud {
     if (this.tick < 0.25) return;
     this.tick = 0;
     this.updateTop();
+    this.checkChat();
+    this.updateSide();
     if (this.r.view === 'surface') {
       this.$('panel').classList.add('hidden');
       this.$('modebar').classList.add('hidden');
@@ -768,7 +1111,47 @@ export class Hud {
       this.updateModebar();
       this.updatePanel();
     }
-    if (this.slowTick > 1) { this.slowTick = 0; this.checkIncoming(); }
+    if (this.slowTick > 0.5) {
+      this.slowTick = 0;
+      this.checkIncoming();
+      this.refreshLive();
+    }
+  }
+
+  // Left column (offers to answer, fleets on the move) and the badges on the side buttons.
+  updateSide() {
+    const w = this.world, me = this.myId, d = diplo(w);
+    const offers = d.offers.filter((o) => o.to === me);
+    for (const o of offers) {
+      if (this.shownOffers.has(o.id)) continue;
+      this.shownOffers.add(o.id);
+      sfx.alarm();
+      vibrate([40, 40, 40]);
+    }
+    morph(this.$('offers'), offers.slice(0, 2).map((o) => `<div class="offer px" data-key="o${o.id}">
+      <div><img class="icon s" src="${iconUrl(o.kind === 'alliance' ? 'ally' : 'peace', this.colorOf(o.from))}">
+      <b style="color:${this.colorOf(o.from)}">${esc(this.nameOf(o.from))}</b> offers ${o.kind === 'alliance' ? '<b class="green-t">ALLIANCE</b>' : '<b class="blue-t">PEACE</b>'}</div>
+      <div class="row"><button class="btn tiny green" data-act="accept" data-offer="${o.id}">ACCEPT</button>
+      <button class="btn tiny" data-act="decline" data-offer="${o.id}">NO</button></div></div>`).join(''));
+    const bd = this.$('b-diplo');
+    bd.textContent = offers.length;
+    bd.classList.toggle('hidden', !offers.length);
+    const bc = this.$('b-chat');
+    bc.textContent = this.unread > 9 ? '9+' : this.unread;
+    bc.classList.toggle('hidden', !this.unread);
+    // Fleets in flight: yours going out, enemies coming in.
+    const ops = [];
+    for (const fl of w.fleets) {
+      const tgt = w.systems[fl.target];
+      if (fl.owner === me && fl.mode !== 'return') ops.push({ fl, kind: fl.mode === 'attack' ? 'out' : 'move', eta: fleetEta(w, fl) });
+      else if (fl.owner !== me && fl.mode === 'attack' && tgt.owner === me) ops.push({ fl, kind: 'in', eta: fleetEta(w, fl) });
+    }
+    ops.sort((a, b) => (b.kind === 'in') - (a.kind === 'in') || a.eta - b.eta);
+    const shown = ops.slice(0, this.r.view === 'surface' || this.sel != null ? 2 : 5);
+    morph(this.$('ops'), shown.map(({ fl, kind, eta }) => `<div class="op ${kind}" data-act="focus" data-sys="${fl.target}" data-key="f${fl.id}">
+      <img class="icon s" src="${iconUrl(kind === 'in' ? 'sword' : kind === 'out' ? 'sword' : 'fighter', this.colorOf(fl.owner))}">
+      <span class="grow">${kind === 'in' ? '<b class="red-t">!</b> ' : ''}${esc(this.sysName(fl.target))} <span class="muted">${countShips(fl.ships)}</span></span>
+      <b>${fmtTime(this.rt(eta))}</b></div>`).join('') + (ops.length > shown.length ? `<div class="op more">+${ops.length - shown.length} more</div>` : ''));
   }
 
   updateTop() {
@@ -785,6 +1168,9 @@ export class Hud {
     ci.classList.toggle('neg', netC < 0);
     this.$('r-mi').textContent = '+' + fmt(netM) + '/m';
     this.$('r-p').textContent = ownedSystems(this.world, me.id).length;
+    const shield = me.alive && me.shieldUntil > this.world.time ? me.shieldUntil - this.world.time : 0;
+    this.$('cease').classList.toggle('hidden', !shield);
+    if (shield) this.$('r-cease').textContent = fmtTime(this.rt(shield));
   }
 
   updateModebar() {
@@ -823,21 +1209,6 @@ export class Hud {
     return s;
   }
 
-  affordSig(sys) {
-    const me = this.me;
-    if (!me || sys.owner !== me.id) return '';
-    let out = '';
-    for (const b of Object.keys(BUILDINGS)) out += canAfford(me, buildingCost(b, 1)) ? 1 : 0;
-    for (let i = -1; i < sys.buildings.length; i++) {
-      if (i >= 0 && !sys.buildings[i]) continue;
-      const t = pendingType(sys, i);
-      const L = pendingLevel(sys, i);
-      out += t && L > 0 && L < MAX_LEVEL && canAfford(me, buildingCost(t, L + 1)) ? 1 : 0;
-    }
-    for (const u of ARMY) for (const n of [1, 5, 10]) out += canAfford(me, UNITS[u].cost, n) ? 1 : 0;
-    return out;
-  }
-
   updatePanel() {
     const p = this.$('panel');
     if (this.sel == null) {
@@ -845,17 +1216,9 @@ export class Hud {
       return;
     }
     const sys = this.world.systems[this.sel];
-    const sh = isShielded(this.world, sys.owner) ? Math.ceil((getFaction(this.world, sys.owner).shieldUntil - this.world.time) / 60 / this.world.speed) : 0;
-    const sig = JSON.stringify([this.sel, this.tab, this.slot, this.mode, sys.owner, sys.buildings, sys.station, sys.bq.map((q) => [q.building, q.level, q.slot]),
-      sys.uq.map((q) => [q.unit, q.count, q.done]), sys.ships, sys.troops, this.affordSig(sys), this.me?.alive, sh,
-      Math.round(sys.stHp / 50), Math.round(sys.defHp / 50), this.world.fleets.filter((f) => f.target === sys.id).map((f) => f.id)]);
-    if (sig !== this.sig) {
-      this.sig = sig;
-      const scroll = p.scrollTop;
-      p.innerHTML = this.panelHtml(sys);
-      p.classList.remove('hidden');
-      p.scrollTop = scroll;
-    }
+    // Re-rendered every tick; morph only touches what changed, so scrolling and taps are never interrupted.
+    morph(p, this.panelHtml(sys));
+    p.classList.remove('hidden');
     // Animate the planet portrait and progress bars without rebuilding the panel.
     const cv = p.querySelector('canvas.pimg');
     if (cv) {
@@ -940,7 +1303,7 @@ export class Hud {
         : '<p class="muted">You cannot settle here. Pick a glowing system.</p>');
     }
 
-    if (!mine) return h + this.intelHtml(sys);
+    if (!mine) return h + this.actionHtml(sys);
 
     h += `<div class="tabs">${['build', 'army', 'fleet'].map((t) => `<button class="btn ${this.tab === t ? 'on' : ''}" data-act="tab" data-tab="${t}">${t}</button>`).join('')}</div>`;
     if (this.tab === 'build') h += this.buildHtml(sys);
@@ -949,18 +1312,46 @@ export class Hud {
     return h;
   }
 
-  intelHtml(sys) {
-    const w = this.world;
-    let h = '<div class="sect">DEFENDERS</div><div class="garrison">';
+  // Tapping someone else's world: Conquest-style action menu.
+  actionHtml(sys) {
+    const w = this.world, me = this.me;
+    const owner = getFaction(w, sys.owner);
+    const rel = owner ? relation(w, this.myId, owner.id) : 'neutral';
+    let h = '';
+    if (owner) {
+      const al = allianceOf(w, owner.id);
+      h += `<div class="row">${this.relBadge(owner.id)}${al ? `<span class="muted grow" style="font-size:17px">${esc(al.name)}</span>` : '<span class="grow"></span>'}</div>`;
+    }
+    if (me?.alive) {
+      h += `<div class="seg force">${FORCES.map((f) => `<button class="btn ${this.force === f ? 'on' : ''}" data-act="force" data-v="${f}">${f * 100}%</button>`).join('')}</div>`;
+      const plan = planAttack(w, this.myId, sys.id, this.force);
+      const shield = owner && rel !== 'ally' && isShielded(w, owner.id);
+      if (!plan) {
+        h += '<p class="muted" style="font-size:17px">None of your ships can reach it. Build warships at a Shipyard.</p>';
+      } else if (rel === 'ally') {
+        h += `<div class="forecast">From <b>${esc(this.sysName(plan.from))}</b>: ${countShips(plan.ships)} ships, ${plan.troops} marines · ETA ${fmtTime(this.rt(plan.eta))}</div>
+          <button class="btn big wide green" data-act="quick"><img class="icon s" src="${iconUrl('ally', '#52e36a')}"> REINFORCE</button>`;
+      } else {
+        const space = { clear: ['NO DEFENDERS', 'green-t'], win: ['LIKELY WIN', 'green-t'], risky: ['RISKY', 'c'], lose: ['LIKELY LOSS', 'red-t'] }[plan.space];
+        h += `<div class="forecast">From <b>${esc(this.sysName(plan.from))}</b>: ${countShips(plan.ships)} ships, ${plan.troops} marines · ETA ${fmtTime(this.rt(plan.eta))}
+          <div class="vs"><i style="width:${(plan.odds * 100).toFixed(0)}%;background:${me.color}"></i><i style="flex:1;background:${this.colorOf(sys.owner)}"></i></div>
+          Space: <b class="${space[1]}">${space[0]}</b> · Ground: ${plan.capture ? '<b class="green-t">CAPTURE</b>' : `<b class="red-t">NEED ${plan.need} MARINES</b>`}</div>`;
+        if (rel === 'peace') h += `<button class="btn big wide" disabled><img class="icon s" src="${iconUrl('peace')}"> PEACE TREATY</button>`;
+        else if (shield) h += `<button class="btn big wide" disabled><img class="icon s" src="${iconUrl('shield')}"> SHIELDED ${fmtTime(this.rt(owner.shieldUntil - w.time))}</button>`;
+        else {
+          h += `<div class="row"><button class="btn big red grow" data-act="quick"><img class="icon s" src="${iconUrl('sword')}"> ATTACK ${this.force * 100}%</button>
+            <button class="btn small" data-act="custom">CUSTOM</button></div>`;
+        }
+      }
+    }
+    if (owner && owner.id !== this.myId) h += this.diploButtons(owner.id);
+    h += '<div class="sect">DEFENDERS</div><div class="garrison">';
     for (const t of SHIP_TYPES) if (sys.ships[t]) h += `<div class="chip"><img class="icon" src="${iconUrl(t, this.colorOf(sys.owner))}"> ${fmt(sys.ships[t])}</div>`;
     if (sys.station) h += `<div class="chip"><img class="icon" src="${iconUrl('station')}"> Station L${sys.station.level}</div>`;
     if (defenseLevel(sys)) h += `<div class="chip"><img class="icon" src="${iconUrl('defense')}"> Grid L${defenseLevel(sys)}</div>`;
     h += `<div class="chip"><img class="icon" src="${iconUrl('marine')}"> ${fmt(sys.troops)} ${sys.owner == null ? 'natives' : 'marines'}</div></div>`;
     const blds = sys.buildings.filter(Boolean);
     if (blds.length) h += `<div class="sect">BUILDINGS</div><div class="garrison">${blds.map((b) => `<div class="chip"><img class="icon s" src="${iconUrl(b.type)}"> ${BUILDINGS[b.type].name} L${b.level}</div>`).join('')}</div>`;
-    const sp = systemSpacePower(sys), gd = groundDefense(sys);
-    h += `<p class="muted" style="font-size:17px">Space strength ~${fmt(sp)} · Ground defense ~${fmt(gd)}. Bring more marines than the ground defense to capture it.</p>`;
-    if (this.me?.alive) h += `<button class="btn big wide red" data-act="attack"><img class="icon s" src="${iconUrl('sword')}"> ATTACK</button>`;
     return h;
   }
 

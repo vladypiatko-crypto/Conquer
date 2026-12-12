@@ -8,3 +8,5 @@ export * from './ai.js';
 export * from './sim.js';
 export * from './protocol.js';
 export * from './surface.js';
+export * from './diplomacy.js';
+export * from './plan.js';

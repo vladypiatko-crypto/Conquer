@@ -1,8 +1,9 @@
 // The simulation tick. Runs on the server (online) or in the app (solo).
 import { VICTORY_SHARE } from './rules.js';
 import {
-  getFaction, systemIncome, maxStHp, maxDefHp, pushEvent, dist, factionIncome, factionUpkeep,
+  getFaction, systemIncome, maxStHp, maxDefHp, pushEvent, dist, factionIncome, factionUpkeep, popGrowth,
 } from './world.js';
+import { allianceOf, tickDiplomacy } from './diplomacy.js';
 import { resolveArrival } from './combat.js';
 import { runAI } from './ai.js';
 
@@ -78,20 +79,37 @@ function moveFleets(world, dt) {
   }
 }
 
+// Alliances need a bigger slice of the galaxy: +10% for every extra member.
+export function teamShareNeeded(share, members) {
+  return Math.min(0.95, share + 0.1 * Math.max(0, members - 1));
+}
+
+// An empire, or an alliance together, wins by holding enough of the galaxy,
+// or by being the last one standing.
 function checkVictory(world) {
   if (world.ended) return;
+  const teamKey = (fid) => { const al = allianceOf(world, fid); return al ? 'a' + al.id : 'f' + fid; };
   const counts = new Map();
-  for (const s of world.systems) if (s.owner != null) counts.set(s.owner, (counts.get(s.owner) || 0) + 1);
-  const total = world.systems.length;
-  let winner = null;
-  for (const [fid, n] of counts) if (n >= total * VICTORY_SHARE) winner = fid;
-  const alive = world.factions.filter((f) => f.alive);
-  if (!winner && alive.length === 1 && world.factions.some((f) => !f.alive && f.stats.lost > 0)) winner = alive[0].id;
-  if (winner != null) {
-    const f = getFaction(world, winner);
-    world.ended = { winner, name: f.name, t: world.time };
-    pushEvent(world, { type: 'victory', owner: winner, name: f.name });
+  for (const s of world.systems) {
+    if (s.owner == null) continue;
+    const k = teamKey(s.owner);
+    counts.set(k, (counts.get(k) || 0) + 1);
   }
+  const share = world.victory || VICTORY_SHARE;
+  const total = world.systems.length;
+  const alive = world.factions.filter((f) => f.alive);
+  let key = null;
+  for (const [k, n] of counts) if (n >= total * teamShareNeeded(share, alive.filter((f) => teamKey(f.id) === k).length)) key = k;
+  const someoneFell = world.factions.some((f) => !f.alive && f.stats.lost > 0);
+  if (!key && alive.length && someoneFell && new Set(alive.map((f) => teamKey(f.id))).size === 1) key = teamKey(alive[0].id);
+  if (key == null) return;
+  const team = alive.filter((f) => teamKey(f.id) === key).map((f) => f.id);
+  const n = (fid) => world.systems.filter((s) => s.owner === fid).length;
+  const winner = team.slice().sort((a, b) => n(b) - n(a))[0];
+  const al = allianceOf(world, winner);
+  const name = al && team.length > 1 ? al.name : getFaction(world, winner).name;
+  world.ended = { winner, team, name, t: world.time };
+  pushEvent(world, { type: 'victory', owner: winner, team, name });
 }
 
 export function step(world, realDt) {
@@ -106,6 +124,11 @@ export function step(world, realDt) {
     else if (s.defHp > md) s.defHp = md;
     if (s.owner == null) continue;
     const f = getFaction(world, s.owner);
+    const grow = popGrowth(s);
+    if (grow > 0) {
+      s.popAcc = (s.popAcc || 0) + grow * dt;
+      if (s.popAcc >= 1) { const n = Math.floor(s.popAcc); s.troops += n; s.popAcc -= n; }
+    }
     const inc = systemIncome(world, s);
     f.credits += inc.c * dt;
     f.metal += inc.m * dt;
@@ -117,6 +140,7 @@ export function step(world, realDt) {
     f.credits = Math.max(0, f.credits - factionUpkeep(world, f.id) * dt);
   }
   moveFleets(world, dt);
+  tickDiplomacy(world);
   runAI(world);
   checkVictory(world);
 }

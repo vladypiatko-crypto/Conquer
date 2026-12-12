@@ -1,5 +1,5 @@
 // What goes over the wire. Static galaxy data is sent once; after that only what changes.
-const DYN_KEYS = ['owner', 'buildings', 'roads', 'rev', 'station', 'bq', 'uq', 'ships', 'troops', 'stHp', 'defHp'];
+const DYN_KEYS = ['owner', 'buildings', 'roads', 'rev', 'station', 'bq', 'uq', 'ships', 'troops', 'stHp', 'defHp', 'popAcc'];
 
 export function dynamicState(world) {
   return {
@@ -9,6 +9,8 @@ export function dynamicState(world) {
     nextId: world.nextId,
     eventSeq: world.eventSeq,
     ended: world.ended,
+    victory: world.victory,
+    diplo: world.diplo,
     factions: world.factions,
     fleets: world.fleets,
     events: world.events.slice(-40),
@@ -21,7 +23,9 @@ export function dynamicState(world) {
 }
 
 export function applyDynamic(world, dyn) {
-  for (const k of ['time', 'speed', 'rng', 'nextId', 'eventSeq', 'ended', 'factions', 'fleets']) world[k] = dyn[k];
+  for (const k of ['time', 'speed', 'rng', 'nextId', 'eventSeq', 'ended', 'victory', 'diplo', 'factions', 'fleets']) {
+    if (dyn[k] !== undefined) world[k] = dyn[k];
+  }
   const seen = new Set(world.events.map((e) => e.id));
   for (const e of dyn.events) if (!seen.has(e.id)) world.events.push(e);
   if (world.events.length > 160) world.events.splice(0, world.events.length - 160);

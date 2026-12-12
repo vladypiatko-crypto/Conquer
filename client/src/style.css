@@ -111,7 +111,46 @@ input.txt:focus { border-color: var(--blue); }
   animation: blink 1.4s steps(2) infinite;
 }
 @keyframes blink { 50% { color: #fff; } }
-#toasts { position: fixed; left: 8px; top: calc(52px + var(--sat)); width: min(300px, 70vw); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+#leftcol {
+  position: fixed; left: 8px; top: calc(52px + var(--sat)); width: min(290px, 66vw);
+  display: flex; flex-direction: column; gap: 6px; pointer-events: none !important;
+}
+#leftcol > div { display: flex; flex-direction: column; gap: 6px; }
+#toasts { pointer-events: none; }
+#offers > *, #ops > * { pointer-events: auto; }
+.offer { padding: 6px 8px; font-size: 17px; animation: toastIn .25s steps(4); border-color: var(--yellow); }
+.offer .row { justify-content: flex-end; gap: 0; margin-top: 2px; }
+.op {
+  display: flex; align-items: center; gap: 6px; padding: 3px 7px; font-size: 17px; background: #0b1026dd;
+  border: 2px solid var(--edge); border-left: 4px solid var(--blue); cursor: pointer; max-width: 210px;
+}
+.op.in { border-left-color: var(--red); background: #2a0b12dd; animation: blinkBorder 1s steps(2) infinite; }
+.op.move { border-left-color: var(--green); }
+.op.more { color: var(--muted); border-left-color: var(--edge); cursor: default; }
+.op b { font-family: var(--head); font-size: 8px; }
+@keyframes blinkBorder { 50% { border-color: var(--red); } }
+#sidebtns .btn { position: relative; }
+.badge {
+  position: absolute; right: -4px; top: -4px; min-width: 16px; height: 16px; padding: 0 3px; background: var(--red); color: #fff;
+  font-family: var(--head); font-size: 8px; line-height: 16px; text-align: center; box-shadow: 0 0 0 2px var(--bg);
+  animation: blink 1s steps(2) infinite;
+}
+.res.cease { border-color: #7fd3ff; }
+.res.cease b { color: #7fd3ff; }
+.rel { font-family: var(--head); font-size: 8px; padding: 3px 5px; border: 2px solid currentColor; white-space: nowrap; }
+.row.wrap { flex-wrap: wrap; gap: 0; }
+.seg.force { margin: 6px 0 2px; }
+.forecast { font-size: 17px; line-height: 1.2; background: #080c1e; border: 1px solid var(--edge); padding: 6px; margin: 4px 0; }
+.forecast .vs { margin: 4px 0; height: 8px; }
+.offer-in { display: flex; align-items: center; gap: 6px; padding: 4px 6px; margin: 4px 0; border: 2px solid var(--yellow); background: #2a2408; font-size: 17px; }
+.dip { padding: 6px; margin: 6px 0; background: var(--panel2); border: 2px solid var(--edge); }
+.dip .row b { font-size: 18px; }
+.allybox { padding: 8px; margin-bottom: 8px; border: 2px solid var(--green); background: #0b2a16; font-size: 18px; }
+.chatlog { max-height: 38vh; overflow-y: auto; background: #070a1a; border: 2px solid var(--edge); padding: 6px; font-size: 18px; touch-action: pan-y; user-select: text; -webkit-user-select: text; }
+.chatlog .msg { padding: 2px 0; word-wrap: break-word; }
+.quick { display: flex; flex-wrap: wrap; margin: 6px 0; }
+.quick .btn { font-family: var(--body); font-size: 17px; text-transform: none; padding: 4px 7px; }
+.toast.chat { border-left-color: var(--yellow); background: #1c1a08ee; }
 .toast {
   pointer-events: auto; padding: 7px 9px; font-size: 18px; background: #0b1026ee; border: 2px solid var(--edge);
   border-left: 5px solid var(--blue); animation: toastIn .25s steps(4); cursor: pointer;
@@ -203,3 +242,10 @@ input.txt:focus { border-color: var(--blue); }
 }
 .tool.on { border-color: var(--yellow); background: #2a2408; color: var(--yellow); }
 .tool .icon { width: 24px; height: 24px; }
+
+/* ---------- friends ---------- */
+.bigcode {
+  font-family: var(--head); font-size: clamp(26px, 9vw, 40px); letter-spacing: 6px; text-align: center; color: var(--yellow);
+  background: #070a1a; border: 3px dashed var(--yellow); padding: 14px 6px; margin: 10px 0; user-select: text; -webkit-user-select: text;
+}
+input.txt.code { font-family: var(--head); font-size: 16px; letter-spacing: 4px; text-transform: uppercase; }

@@ -7,6 +7,7 @@ import {
 } from './world.js';
 import { applyCommand, pendingLevel, unitLocked } from './commands.js';
 import { surface, frontierTiles, occupancy, isBuildable, tileBonus, buildingCount, maxBuildings } from './surface.js';
+import { canAttack, hostileSince, botDiplomacy, systemShare } from './diplomacy.js';
 
 function botStart(world, f) {
   const opts = startOptions(world).systems;
@@ -134,7 +135,7 @@ function attack(world, f, d, ctx) {
     let best = null, bestScore = -Infinity;
     for (const t of world.systems) {
       if (t.owner === f.id || hops[t.id] > 2 || hops[t.id] === 0 || targeted.has(t.id)) continue;
-      if (isShielded(world, t.owner)) continue;
+      if (isShielded(world, t.owner) || !canAttack(world, f.id, t.owner)) continue;
       const sp = systemSpacePower(t);
       const gd = groundDefense(t);
       if (myPow < sp * d.margin + 4) continue;
@@ -145,6 +146,8 @@ function attack(world, f, d, ctx) {
       let value = t.size + t.buildings.filter(Boolean).length * 0.7 + (t.station ? 2 : 0);
       if (owner && owner.capital === t.id) value += 3;
       if (!owner) value += 1.5; // easy expansion
+      if (owner && hostileSince(world, f.id, owner.id) != null) value *= 1.3; // finish what they started
+      if (owner && ctx.leader === owner.id) value *= 1.4; // gang up on whoever is winning
       const score = value / (1 + sp * 0.05 + gd * 0.05) / hops[t.id];
       if (score > bestScore) { bestScore = score; best = { t, troops }; }
     }
@@ -180,7 +183,15 @@ function think(world, f, d) {
     shipyards: mine.filter((s) => buildingLevel(s, 'shipyard') > 0).length,
     barracks: mine.filter((s) => buildingLevel(s, 'barracks') > 0).length,
     troopTarget: 25 + 8 * mine.length,
+    leader: null,
   };
+  let best = 0.2;
+  for (const o of world.factions) {
+    if (!o.alive || o.id === f.id) continue;
+    const sh = systemShare(world, [o.id]);
+    if (sh > best) { best = sh; ctx.leader = o.id; }
+  }
+  botDiplomacy(world, f);
   // Shuffle so no system is always first in line.
   const order = mine.slice().sort(() => worldRand(world) - 0.5);
   const econFirst = worldRand(world) < d.econ;
